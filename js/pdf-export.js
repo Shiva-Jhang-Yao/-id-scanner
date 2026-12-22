@@ -64,3 +64,56 @@ export function fitImageToA4(img, {
         height: imgHeight
     };
 }
+
+// ---------- 證件正反面拼版 ----------
+
+const A4 = { width: 210, height: 297 };
+// ISO/IEC 7810 ID-1：身分證、健保卡、駕照、信用卡共用的尺寸 (mm)
+const CARD = { long: 85.6, short: 53.98 };
+const CARD_GAP = 20;
+
+// 長寬比是否接近標準卡片；直放、橫放都算
+export function isCardShaped({ width, height }, tolerance = 0.08) {
+    const ratio = Math.max(width, height) / Math.min(width, height);
+    return Math.abs(ratio / (CARD.long / CARD.short) - 1) <= tolerance;
+}
+
+// 以實際大小放進卡片框內，維持原比例不變形；直放的影像使用直放的框
+function fitToCard({ width, height }) {
+    const [boxW, boxH] = width >= height ? [CARD.long, CARD.short] : [CARD.short, CARD.long];
+    const scale = Math.min(boxW / width, boxH / height);
+    return { width: width * scale, height: height * scale };
+}
+
+// 一張 A4 放 1~2 面：上正面、下反面，整組置中。只有一面時仍放在正面的位置
+export function layoutCardSheet(images) {
+    const sizes = images.map(fitToCard);
+    const [front, back = front] = sizes;
+    const top = (A4.height - front.height - CARD_GAP - back.height) / 2;
+    return sizes.map((size, i) => ({
+        ...size,
+        x: (A4.width - size.width) / 2,
+        y: i === 0 ? top : top + front.height + CARD_GAP
+    }));
+}
+
+// 每 2 張影像拼成一張 A4，回傳 jsPDF 文件
+export async function createCardSheetPdf(images) {
+    const jsPDF = await getJsPdfConstructor();
+    const pdf = new jsPDF({ orientation: 'p', unit: 'mm', format: 'a4' });
+    // 請 PDF 閱讀器列印時預設不縮放，印出來才會是實際大小
+    pdf.viewerPreferences({ PrintScaling: 'None' });
+    pdf.setDrawColor(190);
+    pdf.setLineWidth(0.1);
+
+    for (let i = 0; i < images.length; i += 2) {
+        if (i > 0) pdf.addPage();
+        const sides = images.slice(i, i + 2);
+        layoutCardSheet(sides).forEach((box, k) => {
+            pdf.addImage(sides[k], 'JPEG', box.x, box.y, box.width, box.height);
+            // 淺灰細框：白底證件印在白紙上才看得出邊界
+            pdf.rect(box.x, box.y, box.width, box.height);
+        });
+    }
+    return pdf;
+}

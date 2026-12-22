@@ -30,6 +30,7 @@
         <div class="pdf-badge-menu" id="pdfBadgeMenu" aria-hidden="true">
             <button id="btnPreviewPdfCart" class="button-panel">👀 預覽</button>
             <button id="btnGenerateMultiPdf" class="button-panel button-primary">📥 匯出 PDF</button>
+            <button id="btnCardSheet" class="button-panel button-info">🪪 證件拼版 A4</button>
             <button id="btnClearPdfCart" class="button-panel button-danger">🗑️ 清空</button>
         </div>
     </div>
@@ -369,6 +370,16 @@
             <div id="pdfPreviewEmpty" class="modal-empty">
                 目前沒有掃描任何文件喔！
             </div>
+            <div id="pdfPreviewActions" class="modal-actions is-hidden">
+                <div class="modal-action">
+                    <button id="btnPreviewExportPdf" class="button-panel button-primary">📥 匯出 PDF</button>
+                    <span class="modal-action-note">每頁一張 A4</span>
+                </div>
+                <div class="modal-action">
+                    <button id="btnPreviewCardSheet" class="button-panel button-info">🪪 證件拼版 A4</button>
+                    <span class="modal-action-note">每 2 頁一張 A4：上正面、下反面，實際大小</span>
+                </div>
+            </div>
         </div>
     </div>
 
@@ -377,7 +388,7 @@
 
     <!-- 版本號顯示 -->
     <div class="version-badge">
-        v2.7.7
+        v2.8.0
     </div>
     <script type="module" src="./js/app.js"></script>
 </body>
