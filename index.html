@@ -11,6 +11,8 @@
     <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png">
     <link rel="apple-touch-icon" sizes="192x192" href="./icon-192.png">
     <link rel="stylesheet" href="./css/styles.css">
+    <!-- 影像引擎由 js/app.js 載入；這裡先預抓，縮短等待 -->
+    <link rel="preload" as="script" href="./vendor/opencv-4.8.0.js">
 </head>
 <body>
 
@@ -375,11 +377,8 @@
 
     <!-- 版本號顯示 -->
     <div class="version-badge">
-        v2.7.5
+        v2.7.6
     </div>
     <script type="module" src="./js/app.js"></script>
-
-    <!-- 引入外部套件 (移至底部以解決 Service Worker 快取導致的載入順序問題) -->
-    <script async src="https://docs.opencv.org/4.8.0/opencv.js"></script>
 </body>
 </html>

@@ -30,7 +30,7 @@
 ## 🛠️ 技術棧
 
 - **前端**：純 HTML / CSS / Vanilla JS (ES modules)
-- **影像處理**：OpenCV.js (WASM)
+- **影像處理**：OpenCV.js 4.8.0 (WASM)，與 jsPDF 一起放在 `vendor/`，執行時不連任何第三方網站
 - **效能**：Web Worker + 內建 Mat pool（`(rows, cols, type)` 快取、cap 8），主緒不被影像運算卡死
 - **PWA**：Service Worker 預快取所有資源、離線可用
 - **開發**：Python 3 內建 HTTPS 伺服器（`serve.py`）方便手機透過同 Wi-Fi 熱點測試
@@ -78,6 +78,9 @@ Service Worker 有版本號機制，你更新程式碼時只要改 `sw.js` 裡�
 ├─ icon.svg / icon-192.png / icon-512.png
 ├─ css/
 │  └─ styles.css
+├─ vendor/                     # 第三方套件（檔名含版本號，升級時請換檔名並同步更新引用）
+│  ├─ opencv-4.8.0.js          # https://docs.opencv.org/4.8.0/opencv.js (Apache-2.0)
+│  └─ jspdf-2.5.1.umd.min.js   # npm jspdf@2.5.1 (MIT)
 └─ js/
    ├─ app.js                   # 進入點
    ├─ canvas-editor.js         # 主邏輯：偵測 / 手勢 / UI

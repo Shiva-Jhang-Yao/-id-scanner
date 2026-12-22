@@ -1,5 +1,8 @@
-const CACHE_NAME = 'id-scanner-v2.7.5'; // 更新版本號以觸發 PWA 強制更新
-const urlsToCache = [
+const CACHE_PREFIX = 'id-scanner-';
+const CACHE_NAME = `${CACHE_PREFIX}v2.7.6`; // 更新版本號以觸發 PWA 強制更新
+
+// App 自己的檔案：檔名不變、內容會變，安裝時必須略過 HTTP 快取，否則新版快取可能裝進舊檔
+const appFiles = [
     './',
     './index.html',
     './css/styles.css',
@@ -14,14 +17,22 @@ const urlsToCache = [
     './manifest.json',
     './icon.svg',
     './icon-192.png',
-    './icon-512.png',
-    'https://docs.opencv.org/4.8.0/opencv.js'
+    './icon-512.png'
+];
+
+// 第三方套件：檔名含版本號、內容不變，可以沿用 HTTP 快取，避免重抓 10MB。
+// 一律由本站提供；跨網域且沒有 CORS 標頭的檔案會讓整個 Service Worker 安裝失敗。
+const vendorFiles = [
+    './vendor/opencv-4.8.0.js',
+    './vendor/jspdf-2.5.1.umd.min.js'
 ];
 
 self.addEventListener('install', event => {
     event.waitUntil(
-        caches.open(CACHE_NAME)
-            .then(cache => cache.addAll(urlsToCache))
+        caches.open(CACHE_NAME).then(cache => cache.addAll([
+            ...appFiles.map(url => new Request(url, { cache: 'reload' })),
+            ...vendorFiles
+        ]))
     );
 });
 
@@ -29,30 +40,28 @@ self.addEventListener('activate', event => {
     event.waitUntil(
         caches.keys().then(keys => Promise.all(
             keys
-                .filter(key => key !== CACHE_NAME)
+                // 同一個 github.io 網域下的其他專案共用 CacheStorage，只清自己的舊版本
+                .filter(key => key.startsWith(CACHE_PREFIX) && key !== CACHE_NAME)
                 .map(key => caches.delete(key))
         ))
     );
 });
 
 self.addEventListener('fetch', event => {
-    // 只攔截 GET 請求 (影像處理的 POST API 必須透過網路)
+    // 只處理本站的 GET 請求，其他一律交給瀏覽器
     if (event.request.method !== 'GET') return;
+    if (new URL(event.request.url).origin !== self.location.origin) return;
 
-    event.respondWith(
-        caches.match(event.request)
-            .then(cachedResponse => {
-                // 1. 如果快取裡有檔案 (如 HTML, OpenCV.js)，直接秒速回傳
-                if (cachedResponse) {
-                    return cachedResponse;
-                }
-                // 2. 如果快取沒有，去網路下載，並順手存入快取供未來離線使用。
-                return fetch(event.request).then(networkResponse => {
-                    return caches.open(CACHE_NAME).then(cache => {
-                        cache.put(event.request, networkResponse.clone());
-                        return networkResponse;
-                    });
-                });
-            })
-    );
+    event.respondWith((async () => {
+        const cache = await caches.open(CACHE_NAME);
+        const cachedResponse = await cache.match(event.request);
+        if (cachedResponse) return cachedResponse;
+
+        const networkResponse = await fetch(event.request);
+        // 只快取成功的回應，避免把 404 / 503 永久存起來
+        if (networkResponse.status === 200) {
+            event.waitUntil(cache.put(event.request, networkResponse.clone()));
+        }
+        return networkResponse;
+    })());
 });

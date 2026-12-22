@@ -1,4 +1,4 @@
-const JSPDF_CDN_URL = 'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js';
+const JSPDF_URL = new URL('../vendor/jspdf-2.5.1.umd.min.js', import.meta.url).href;
 
 let jsPdfLoadPromise = null;
 
@@ -24,7 +24,7 @@ export async function getJsPdfConstructor() {
     if (window.jspdf?.jsPDF) return window.jspdf.jsPDF;
 
     if (!jsPdfLoadPromise) {
-        jsPdfLoadPromise = loadScript(JSPDF_CDN_URL);
+        jsPdfLoadPromise = loadScript(JSPDF_URL);
     }
 
     await jsPdfLoadPromise;

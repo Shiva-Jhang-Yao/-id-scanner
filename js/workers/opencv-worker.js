@@ -15,14 +15,14 @@
  *     aspectRatio: number,   // 0 = 自由比例
  *     outputRes: number,     // 0 = 不限
  *     filters: {
- *       whiteBalance, shadow, denoise (0~1), brightness (-100~100),
+ *       whiteBalance, shadow, denoise (0~1), brightness (0~2, 1 = 不變),
  *       contrast (0~3), saturate (0~3), sharp (0~2), grayscale, binarize
  *     }
  *   }
  */
 
 /* eslint-disable no-restricted-globals */
-importScripts('https://docs.opencv.org/4.8.0/opencv.js');
+importScripts('../../vendor/opencv-4.8.0.js');
 
 let cvReadyResolve;
 const cvReadyPromise = new Promise((res) => { cvReadyResolve = res; });
@@ -58,10 +58,17 @@ const matPool = {
             try { mat.delete(); } catch (__) {}
         }
     },
-    drain() {
-        for (const list of this.free.values()) {
-            for (const m of list) { try { m.delete(); } catch (_) {} }
+    // 只保留指定尺寸的 Mat。每次裁切的輸出尺寸幾乎都不同，舊尺寸不清掉會一直累積
+    keepOnly(rows, cols) {
+        const prefix = `${rows}x${cols}x`;
+        for (const [k, list] of this.free) {
+            if (k.startsWith(prefix)) continue;
+            list.forEach(safeDelete);
+            this.free.delete(k);
         }
+    },
+    drain() {
+        for (const list of this.free.values()) list.forEach(safeDelete);
         this.free.clear();
     }
 };
@@ -99,20 +106,20 @@ async function processImage(payload) {
     try {
         src = cv.matFromImageData(imageData);
 
-        // -------- Step 1: 依順時針排序四點並確保頂邊為最長邊 --------
+        // -------- Step 1: 依順時針排序四點，並以照片中的「上方」當頂邊（直式文件維持直式） --------
         const cx = (points[0].x + points[1].x + points[2].x + points[3].x) / 4;
         const cy = (points[0].y + points[1].y + points[2].y + points[3].y) / 4;
         const sortedPoints = [...points].sort((a, b) =>
             Math.atan2(a.y - cy, a.x - cx) - Math.atan2(b.y - cy, b.x - cx)
         );
-        const dists = [];
-        for (let i = 0; i < 4; i++) {
-            const next = (i + 1) % 4;
-            dists.push(Math.hypot(sortedPoints[i].x - sortedPoints[next].x,
-                                   sortedPoints[i].y - sortedPoints[next].y));
-        }
-        const maxIdx = dists.indexOf(Math.max(...dists));
-        if (maxIdx === 1 || maxIdx === 3) sortedPoints.push(sortedPoints.shift());
+        // 頂邊 = 最朝右的那條邊（順時針走時，頂邊由左往右、底邊由右往左）
+        const rightward = sortedPoints.map((p, i) => {
+            const next = sortedPoints[(i + 1) % 4];
+            return (next.x - p.x) / (Math.hypot(next.x - p.x, next.y - p.y) || 1);
+        });
+        const topIdx = [0, 1, 2, 3].reduce((best, i) =>
+            rightward[i] - rightward[(i + 2) % 4] > rightward[best] - rightward[(best + 2) % 4] ? i : best);
+        sortedPoints.push(...sortedPoints.splice(0, topIdx));
         const tl = sortedPoints[0], tr = sortedPoints[1],
               br = sortedPoints[2], bl = sortedPoints[3];
 
@@ -151,6 +158,7 @@ async function processImage(payload) {
         dstTri = cv.matFromArray(4, 1, cv.CV_32FC2,
             [0, 0, finalW - 1, 0, finalW - 1, finalH - 1, 0, finalH - 1]);
         perspectiveTransform = cv.getPerspectiveTransform(srcTri, dstTri);
+        matPool.keepOnly(finalH, finalW);
         warped = matPool.borrow(finalH, finalW, cv.CV_8UC4);
         cv.warpPerspective(src, warped, perspectiveTransform,
             new cv.Size(finalW, finalH), cv.INTER_CUBIC, cv.BORDER_CONSTANT, new cv.Scalar());
@@ -161,18 +169,15 @@ async function processImage(payload) {
                 cv.cvtColor(warped, warped, cv.COLOR_RGBA2RGB, 0);
                 const wbChannels = new cv.MatVector();
                 cv.split(warped, wbChannels);
-                const means = [
-                    cv.mean(wbChannels.get(0))[0],
-                    cv.mean(wbChannels.get(1))[0],
-                    cv.mean(wbChannels.get(2))[0]
-                ];
+                // MatVector.get() 每次都回傳新的 Mat，用完要自己 delete，否則整塊影像會漏掉
+                const singles = [0, 1, 2].map(ch => wbChannels.get(ch));
+                const means = singles.map(single => cv.mean(single)[0]);
                 const target = (means[0] + means[1] + means[2]) / 3;
-                for (let ch = 0; ch < 3; ch++) {
-                    const scale = target / Math.max(1, means[ch]);
-                    const single = wbChannels.get(ch);
-                    single.convertTo(single, -1, scale, 0);
+                singles.forEach((single, ch) => {
+                    single.convertTo(single, -1, target / Math.max(1, means[ch]), 0);
                     wbChannels.set(ch, single);
-                }
+                    single.delete();
+                });
                 cv.merge(wbChannels, warped);
                 wbChannels.delete();
                 cv.cvtColor(warped, warped, cv.COLOR_RGB2RGBA, 0);
@@ -194,7 +199,9 @@ async function processImage(payload) {
                 const background = new cv.MatVector();
                 for (let ch = 0; ch < 3; ch++) {
                     const bg = new cv.Mat();
-                    cv.morphologyEx(bgChannels.get(ch), bg, cv.MORPH_CLOSE, morphK);
+                    const channel = bgChannels.get(ch);
+                    cv.morphologyEx(channel, bg, cv.MORPH_CLOSE, morphK);
+                    channel.delete();
                     cv.GaussianBlur(bg, bg, new cv.Size(0, 0), shortSide / 40, shortSide / 40);
                     background.push_back(bg);
                     bg.delete();
@@ -204,8 +211,12 @@ async function processImage(payload) {
                 for (let ch = 0; ch < 3; ch++) {
                     const fgF = new cv.Mat();
                     const bgF = new cv.Mat();
-                    bgChannels.get(ch).convertTo(fgF, cv.CV_32F);
-                    background.get(ch).convertTo(bgF, cv.CV_32F);
+                    const fg = bgChannels.get(ch);
+                    const bg = background.get(ch);
+                    fg.convertTo(fgF, cv.CV_32F);
+                    bg.convertTo(bgF, cv.CV_32F);
+                    fg.delete();
+                    bg.delete();
                     bgF.convertTo(bgF, cv.CV_32F, 1, 1);
                     const divMat = new cv.Mat();
                     cv.divide(fgF, bgF, divMat, 255, -1);
@@ -277,7 +288,15 @@ async function processImage(payload) {
 
         // -------- Step 6: brightness / contrast --------
         finalResult = matPool.borrow(tempImg.rows, tempImg.cols, tempImg.type());
-        tempImg.convertTo(finalResult, -1, filters.contrast, filters.brightness);
+        tempImg.copyTo(finalResult);
+        if (filters.brightness !== 1 || filters.contrast !== 1) {
+            // 只調 RGB（連 alpha 一起調，存 JPG 時會再變暗一次）；
+            // 公式比照預覽用的 CSS brightness() → contrast()
+            cv.cvtColor(finalResult, finalResult, cv.COLOR_RGBA2RGB);
+            finalResult.convertTo(finalResult, -1, filters.brightness, 0);
+            finalResult.convertTo(finalResult, -1, filters.contrast, 127.5 * (1 - filters.contrast));
+            cv.cvtColor(finalResult, finalResult, cv.COLOR_RGB2RGBA);
+        }
 
         // -------- Step 7: grayscale / binarize --------
         if (filters.grayscale || filters.binarize) {

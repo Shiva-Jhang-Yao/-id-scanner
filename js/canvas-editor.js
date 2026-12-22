@@ -586,6 +586,10 @@ export function initScannerApp() {
         runPendingOpenCvAutoDetect();
     }
 
+    function onOpenCvSlow() {
+        setEngineStatus('網路較慢，影像引擎仍在下載，完成後就能裁切。');
+    }
+
     function onOpenCvError() {
         cvReady = false;
         setEngineStatus('影像引擎載入失敗，請重新整理頁面或確認網路連線。', 'warning');
@@ -599,6 +603,7 @@ export function initScannerApp() {
     let workerReadyPromise = null;
     let workerAvailable = false;
     let workerMsgId = 0;
+    const WORKER_READY_WAIT_MS = 8000;
     const workerPending = new Map();
 
     function supportsWorkerPipeline() {
@@ -644,8 +649,16 @@ export function initScannerApp() {
                 if (ok) pending.resolve(data);
                 else pending.reject(new Error(error || 'worker error'));
             };
+            // worker 掛掉（例如 opencv.js 載入失敗）時不會再回訊息，
+            // 要主動讓等待中的請求失敗，processBtn 才會改走主緒
             opencvWorker.onerror = (err) => {
                 console.error('[opencv-worker onerror]', err);
+                workerAvailable = false;
+                opencvWorker.terminate();
+                opencvWorker = null;
+                const waiting = Array.from(workerPending.values());
+                workerPending.clear();
+                waiting.forEach(({ reject }) => reject(new Error(err.message || 'worker error')));
             };
             // ping 一次，等 worker 內的 opencv.js WASM 初始化完成
             postWorker('ping', null)
@@ -1128,8 +1141,12 @@ export function initScannerApp() {
             while (theta > Math.PI / 2) theta -= Math.PI;
             // 直線 normal form：nx*x + ny*y = c
             const norm = Math.hypot(dx, dy) || 1;
-            const nx = -dy / norm;
-            const ny = dx / norm;
+            // 法線方向要統一（水平線朝下、垂直線朝右），rho 才能分辨上下 / 左右。
+            // 否則梯形的左右邊傾斜方向相反時，rho 會同號而被當成同一條線
+            const isHoriz = Math.abs(theta) < Math.PI / 4;
+            const flip = (isHoriz ? dx : -dy) < 0 ? -1 : 1;
+            const nx = flip * -dy / norm;
+            const ny = flip * dx / norm;
             const c = nx * (s.x1 - cx) + ny * (s.y1 - cy);
             return { ...s, len, theta, rho: c, nx, ny };
         });
@@ -1257,119 +1274,149 @@ export function initScannerApp() {
         }
     }
 
+    // 四邊形的每一條邊有多少比例真的壓在邊緣像素上 (3x3 鄰域)，回傳平均與最差的一邊
+    function measureEdgeSupport(quad, data, w, h) {
+        const sides = quad.map((p, i) => {
+            const q = quad[(i + 1) % 4];
+            const n = Math.max(1, Math.floor(Math.hypot(q.x - p.x, q.y - p.y) / 2));
+            let hits = 0;
+            for (let k = 0; k <= n; k++) {
+                const x = Math.round(p.x + (q.x - p.x) * k / n);
+                const y = Math.round(p.y + (q.y - p.y) * k / n);
+                if (x < 1 || y < 1 || x >= w - 1 || y >= h - 1) continue;
+                const o = y * w + x;
+                if (data[o] || data[o - 1] || data[o + 1]
+                    || data[o - w] || data[o - w - 1] || data[o - w + 1]
+                    || data[o + w] || data[o + w - 1] || data[o + w + 1]) hits++;
+            }
+            return hits / (n + 1);
+        });
+        return { mean: (sides[0] + sides[1] + sides[2] + sides[3]) / 4, min: Math.min(...sides) };
+    }
+
     // RANSAC：算出候選四邊形 (未套用)
+    // 1. 逐條找出直線（只採計梯度方向與直線垂直的邊緣點，背景雜訊大多會被排除）
+    // 2. 水平 / 垂直線兩兩組成四邊形，挑四邊最貼合邊緣的一組
     function computeByRansac() {
         if (!cvReady) return null;
         let stage = null;
         try {
             stage = preprocessForDetection();
-            const { edged, w, h, ratio } = stage;
-
+            const { edged, blur, w, h, ratio } = stage;
             const data = edged.data;
-            const stride = edged.cols;
-            const rowsN = edged.rows;
-            const rawPts = [];
-            const step = Math.max(1, Math.floor(Math.sqrt((rowsN * stride) / 6000)));
-            for (let y = 0; y < rowsN; y += step) {
-                const base = y * stride;
-                for (let x = 0; x < stride; x += step) {
-                    if (data[base + x] > 0) rawPts.push({ x, y });
+            const gray = blur.data;
+
+            // 先收集全部邊緣點再抽樣。Canny 的線只有 1px 寬，若用固定間距的網格取樣會整條漏掉
+            const edgePts = [];
+            for (let y = 1; y < h - 1; y++) {
+                for (let x = 1; x < w - 1; x++) {
+                    const o = y * w + x;
+                    if (!data[o]) continue;
+                    const gx = gray[o + 1] - gray[o - 1];
+                    const gy = gray[o + w] - gray[o - w];
+                    const mag = Math.hypot(gx, gy);
+                    if (mag > 0) edgePts.push({ x, y, gx: gx / mag, gy: gy / mag });
                 }
             }
-            if (rawPts.length < 100) return null;
+            if (edgePts.length < 100) return null;
+            const stride = Math.max(1, edgePts.length / 6000);
+            let remaining = [];
+            for (let i = 0; i < edgePts.length; i += stride) remaining.push(edgePts[Math.floor(i)]);
 
-            const distThresh = Math.max(2, Math.min(w, h) * 0.008);
-            const iters = 250;
-            const found = [];
-            let remaining = rawPts.slice();
+            const distThresh = Math.max(1.5, Math.min(w, h) * 0.003);
+            const minInliers = Math.max(12, Math.min(w, h) * 0.1 / stride);
+            const minGradDot = 0.92; // 梯度與法線夾角約 23° 以內
+            const maxLinesPerGroup = 6;
+            const horiz = [], vert = [];
 
-            // 角度去重：新加入的線段若跟已有的線段角度過近 (< 8°) 且 rho 過近 (< 5% 短邊)，就跳過
-            const angleClose = (a, b) => {
-                let diff = Math.abs(a - b);
-                while (diff > Math.PI) diff -= Math.PI;
-                if (diff > Math.PI / 2) diff = Math.PI - diff;
-                return diff < (Math.PI / 180) * 8;
-            };
-            const shortSide = Math.min(w, h);
-
-            for (let k = 0; k < 6; k++) { // 最多跑 6 輪，找到 4 條就好
-                if (remaining.length < 40 || found.length >= 4) break;
-                let bestInliers = [];
-                let bestParams = null;
+            for (let round = 0; round < 24; round++) {
                 const size = remaining.length;
+                if (size < minInliers) break;
+                if (horiz.length >= maxLinesPerGroup && vert.length >= maxLinesPerGroup) break;
 
-                for (let it = 0; it < iters; it++) {
-                    const i = Math.floor(Math.random() * size);
-                    let j = Math.floor(Math.random() * size);
-                    if (j === i) j = (j + 1) % size;
-                    const p1 = remaining[i], p2 = remaining[j];
+                let bestCount = 0, best = null, tested = 0;
+                for (let it = 0; it < 6000 && tested < 200; it++) {
+                    const p1 = remaining[Math.floor(Math.random() * size)];
+                    const p2 = remaining[Math.floor(Math.random() * size)];
                     const dx = p2.x - p1.x, dy = p2.y - p1.y;
                     const len = Math.hypot(dx, dy);
                     if (len < 20) continue;
                     const nx = -dy / len, ny = dx / len;
+                    if (Math.abs(nx * p1.gx + ny * p1.gy) < minGradDot) continue;
+                    if (Math.abs(nx * p2.gx + ny * p2.gy) < minGradDot) continue;
+                    tested++;
                     const c = -(nx * p1.x + ny * p1.y);
-
                     let count = 0;
                     for (let m = 0; m < size; m++) {
                         const p = remaining[m];
-                        if (Math.abs(nx * p.x + ny * p.y + c) < distThresh) count++;
+                        if (Math.abs(nx * p.x + ny * p.y + c) < distThresh
+                            && Math.abs(nx * p.gx + ny * p.gy) > minGradDot) count++;
                     }
-                    if (count > bestInliers.length) {
-                        bestInliers = [];
-                        for (let m = 0; m < size; m++) {
-                            const p = remaining[m];
-                            if (Math.abs(nx * p.x + ny * p.y + c) < distThresh) bestInliers.push(p);
-                        }
-                        bestParams = { nx, ny, c };
-                    }
+                    if (count > bestCount) { bestCount = count; best = { nx, ny, c }; }
                 }
+                if (!best || bestCount < minInliers) break;
 
-                if (!bestParams || bestInliers.length < 30) break;
+                // 用所有 inlier 做最小平方擬合，並從候選點移除，才能繼續找下一條
+                const inliers = [], rest = [];
+                for (const p of remaining) {
+                    const near = Math.abs(best.nx * p.x + best.ny * p.y + best.c) < distThresh
+                        && Math.abs(best.nx * p.gx + best.ny * p.gy) > minGradDot;
+                    (near ? inliers : rest).push(p);
+                }
+                remaining = rest;
 
                 let mx = 0, my = 0;
-                for (const p of bestInliers) { mx += p.x; my += p.y; }
-                mx /= bestInliers.length; my /= bestInliers.length;
+                for (const p of inliers) { mx += p.x; my += p.y; }
+                mx /= inliers.length; my /= inliers.length;
                 let sxx = 0, sxy = 0, syy = 0;
-                for (const p of bestInliers) {
+                for (const p of inliers) {
                     const dxp = p.x - mx, dyp = p.y - my;
                     sxx += dxp * dxp;
                     sxy += dxp * dyp;
                     syy += dyp * dyp;
                 }
                 const theta = 0.5 * Math.atan2(2 * sxy, sxx - syy);
-                // rho for dedup: perpendicular distance from image center
-                const cx = w / 2, cy = h / 2;
-                const nxL = -Math.sin(theta), nyL = Math.cos(theta);
-                const rho = nxL * (mx - cx) + nyL * (my - cy);
-
-                // 若跟已收集的線太像，跳過 (避免重複收到同一條邊的多個 inlier 群)
-                const isDup = found.some(f => angleClose(f.theta, theta) && Math.abs(f.rho - rho) < shortSide * 0.05);
-
                 const cosT = Math.cos(theta), sinT = Math.sin(theta);
-                const seg = {
+                const line = {
                     x1: mx - cosT * 1000, y1: my - sinT * 1000,
-                    x2: mx + cosT * 1000, y2: my + sinT * 1000,
-                    theta, rho
+                    x2: mx + cosT * 1000, y2: my + sinT * 1000
                 };
-
-                // 不論是否重複，把 inliers 從 remaining 拿掉，才能繼續找下一條
-                const inlierKeys = new Set(bestInliers.map(p => (p.y * stride) + p.x));
-                remaining = remaining.filter(p => !inlierKeys.has(p.y * stride + p.x));
-
-                if (!isDup) found.push(seg);
+                // pos：直線通過影像中線的位置，用來分上下 / 左右
+                if (Math.abs(theta) < Math.PI / 4) {
+                    line.pos = my + (w / 2 - mx) * sinT / cosT;
+                    if (horiz.length < maxLinesPerGroup) horiz.push(line);
+                } else {
+                    line.pos = mx + (h / 2 - my) * cosT / sinT;
+                    if (vert.length < maxLinesPerGroup) vert.push(line);
+                }
             }
+            if (horiz.length < 2 || vert.length < 2) return null;
 
-            if (found.length < 4) return null;
-
-            const borders = pickBorderLines(found, w, h);
-            if (!borders) return null;
-            const quad = quadFromBorders(borders);
-            if (!quad) return null;
-
-            const imageQuad = mapQuadToImageSpace(quad, ratio);
-            const score = scoreQuad(imageQuad, imageObj.width, imageObj.height);
-            if (score <= 0) return null;
-            return { quad: imageQuad, score };
+            horiz.sort((a, b) => a.pos - b.pos);
+            vert.sort((a, b) => a.pos - b.pos);
+            let best = null;
+            for (let t = 0; t < horiz.length - 1; t++) {
+                for (let b = t + 1; b < horiz.length; b++) {
+                    for (let l = 0; l < vert.length - 1; l++) {
+                        for (let r = l + 1; r < vert.length; r++) {
+                            const quad = quadFromBorders({
+                                top: horiz[t], bottom: horiz[b], left: vert[l], right: vert[r]
+                            });
+                            if (!quad) continue;
+                            const support = measureEdgeSupport(quad, data, w, h);
+                            if (support.min < 0.6) continue; // 有一邊沒貼到邊緣就不可信
+                            const imageQuad = mapQuadToImageSpace(quad, ratio);
+                            const shape = scoreQuad(imageQuad, imageObj.width, imageObj.height);
+                            if (shape <= 0) continue;
+                            const rank = shape * support.mean * support.mean;
+                            if (!best || rank > best.rank) {
+                                best = { quad: imageQuad, score: shape * support.mean, rank };
+                            }
+                        }
+                    }
+                }
+            }
+            return best && { quad: best.quad, score: best.score };
         } catch (e) {
             console.warn('RANSAC 偵測失敗', e);
             return null;
@@ -2059,7 +2106,7 @@ export function initScannerApp() {
                 whiteBalance: !!document.getElementById('chkWhiteBalance')?.checked,
                 shadow: !!document.getElementById('chkShadow')?.checked,
                 denoise: parseFloat(document.getElementById('slider_denoise').value) / 100.0,
-                brightness: parseFloat(document.getElementById('slider_b').value) - 100,
+                brightness: parseFloat(document.getElementById('slider_b').value) / 100.0,
                 contrast: parseFloat(document.getElementById('slider_c').value) / 100.0,
                 saturate: parseFloat(document.getElementById('slider_s').value) / 100.0,
                 sharp: parseFloat(document.getElementById('slider_sharp').value) / 100.0,
@@ -2116,7 +2163,11 @@ export function initScannerApp() {
 
         // -------- 優先走 Web Worker --------
         try {
-            const workerReady = await initOpencvWorker();
+            // 主緒引擎已就緒；worker 若遲遲沒好就先用主緒處理，不讓使用者乾等
+            const workerReady = await Promise.race([
+                initOpencvWorker(),
+                new Promise(resolve => setTimeout(() => resolve(false), WORKER_READY_WAIT_MS))
+            ]);
             if (workerReady && workerAvailable) {
                 const bitmap = await createImageBitmap(imageObj);
                 const workerRes = await postWorker('process', {
@@ -2157,7 +2208,7 @@ export function initScannerApp() {
             src = cv.imread(imageObj);
 
             // --------------------------------------------------
-            // 步驟 1：順時針排序 4 個點並確保最長邊為頂部
+            // 步驟 1：順時針排序 4 個點，並以照片中的「上方」當頂邊
             // --------------------------------------------------
             // 1.1 計算中心點
             let cx = (points[0].x + points[1].x + points[2].x + points[3].x) / 4;
@@ -2168,18 +2219,15 @@ export function initScannerApp() {
                 return Math.atan2(a.y - cy, a.x - cx) - Math.atan2(b.y - cy, b.x - cx);
             });
 
-            // 1.3 找出最長的一條邊，確保裁切輸出為橫向 (Landscape)
-            let dists = [];
-            for(let i = 0; i < 4; i++) {
-                let next = (i + 1) % 4;
-                dists.push(Math.hypot(sortedPoints[i].x - sortedPoints[next].x, sortedPoints[i].y - sortedPoints[next].y));
-            }
-            let maxIdx = dists.indexOf(Math.max(...dists));
-
-            // 1.4 若最長邊在垂直兩側(索引 1 或 3)，將陣列滾動一格，旋轉 90 度
-            if (maxIdx === 1 || maxIdx === 3) {
-                sortedPoints.push(sortedPoints.shift());
-            }
+            // 1.3 以照片中的「上方」當頂邊，直式文件維持直式。
+            // 頂邊 = 最朝右的那條邊（順時針走時，頂邊由左往右、底邊由右往左）
+            const rightward = sortedPoints.map((p, i) => {
+                const next = sortedPoints[(i + 1) % 4];
+                return (next.x - p.x) / (Math.hypot(next.x - p.x, next.y - p.y) || 1);
+            });
+            const topIdx = [0, 1, 2, 3].reduce((best, i) =>
+                rightward[i] - rightward[(i + 2) % 4] > rightward[best] - rightward[(best + 2) % 4] ? i : best);
+            sortedPoints.push(...sortedPoints.splice(0, topIdx));
 
             let tl = sortedPoints[0];
             let tr = sortedPoints[1];
@@ -2249,14 +2297,15 @@ export function initScannerApp() {
                     cv.cvtColor(warped, warped, cv.COLOR_RGBA2RGB, 0);
                     const wbChannels = new cv.MatVector();
                     cv.split(warped, wbChannels);
-                    const means = [cv.mean(wbChannels.get(0))[0], cv.mean(wbChannels.get(1))[0], cv.mean(wbChannels.get(2))[0]];
+                    // MatVector.get() 每次都回傳新的 Mat，用完要自己 delete，否則整塊影像會漏掉
+                    const singles = [0, 1, 2].map(ch => wbChannels.get(ch));
+                    const means = singles.map(single => cv.mean(single)[0]);
                     const target = (means[0] + means[1] + means[2]) / 3;
-                    for (let ch = 0; ch < 3; ch++) {
-                        const scale = target / Math.max(1, means[ch]);
-                        const single = wbChannels.get(ch);
-                        single.convertTo(single, -1, scale, 0);
+                    singles.forEach((single, ch) => {
+                        single.convertTo(single, -1, target / Math.max(1, means[ch]), 0);
                         wbChannels.set(ch, single);
-                    }
+                        single.delete();
+                    });
                     cv.merge(wbChannels, warped);
                     wbChannels.delete();
                     cv.cvtColor(warped, warped, cv.COLOR_RGB2RGBA, 0);
@@ -2285,7 +2334,9 @@ export function initScannerApp() {
                     background = new cv.MatVector();
                     for (let ch = 0; ch < 3; ch++) {
                         const bg = new cv.Mat();
-                        cv.morphologyEx(bgChannels.get(ch), bg, cv.MORPH_CLOSE, morphK);
+                        const channel = bgChannels.get(ch);
+                        cv.morphologyEx(channel, bg, cv.MORPH_CLOSE, morphK);
+                        channel.delete();
                         cv.GaussianBlur(bg, bg, new cv.Size(0, 0), shortSide / 40, shortSide / 40);
                         background.push_back(bg);
                         bg.delete();
@@ -2296,8 +2347,12 @@ export function initScannerApp() {
                     for (let ch = 0; ch < 3; ch++) {
                         const fgF = new cv.Mat();
                         const bgF = new cv.Mat();
-                        bgChannels.get(ch).convertTo(fgF, cv.CV_32F);
-                        background.get(ch).convertTo(bgF, cv.CV_32F);
+                        const fg = bgChannels.get(ch);
+                        const bg = background.get(ch);
+                        fg.convertTo(fgF, cv.CV_32F);
+                        bg.convertTo(bgF, cv.CV_32F);
+                        fg.delete();
+                        bg.delete();
                         // 避免除以 0：透過 convertTo 對每個像素 +1
                         bgF.convertTo(bgF, cv.CV_32F, 1, 1);
                         const div = new cv.Mat();
@@ -2347,7 +2402,7 @@ export function initScannerApp() {
             }
 
             // 取得各項濾鏡參數
-            let b = parseFloat(document.getElementById('slider_b').value) - 100;
+            let b = parseFloat(document.getElementById('slider_b').value) / 100.0;
             let c = parseFloat(document.getElementById('slider_c').value) / 100.0;
             let s = parseFloat(document.getElementById('slider_s').value) / 100.0;
             let sharp = parseFloat(document.getElementById('slider_sharp').value) / 100.0;
@@ -2393,8 +2448,15 @@ export function initScannerApp() {
             // --------------------------------------------------
             // 步驟 6：亮度與對比度調整 (Linear Transform)
             // --------------------------------------------------
-            finalResult = new cv.Mat();
-            tempImg.convertTo(finalResult, -1, c, b);
+            finalResult = tempImg.clone();
+            if (b !== 1 || c !== 1) {
+                // 只調 RGB（連 alpha 一起調，存 JPG 時會再變暗一次）；
+                // 公式比照預覽用的 CSS brightness() → contrast()
+                cv.cvtColor(finalResult, finalResult, cv.COLOR_RGBA2RGB);
+                finalResult.convertTo(finalResult, -1, b, 0);
+                finalResult.convertTo(finalResult, -1, c, 127.5 * (1 - c));
+                cv.cvtColor(finalResult, finalResult, cv.COLOR_RGB2RGBA);
+            }
 
             // --------------------------------------------------
             // 步驟 7：黑白化與自適應二值化 (Adaptive Thresholding)
@@ -2768,6 +2830,7 @@ export function initScannerApp() {
 
     return {
         onOpenCvReady,
-        onOpenCvError
+        onOpenCvError,
+        onOpenCvSlow
     };
 }
