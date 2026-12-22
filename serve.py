@@ -151,6 +151,8 @@ def ensure_cert() -> None:
 class NoCacheHandler(http.server.SimpleHTTPRequestHandler):
     """只提供公開檔案，並在開發時關掉快取，避免手機端拿到舊檔。"""
 
+    timeout = 60  # 連上後遲遲不送請求的連線，逾時就關閉
+
     def send_head(self):
         # translate_path 已處理 %xx 編碼與 ../，這裡檢查的是最後真正會開啟的檔案
         target = Path(self.translate_path(self.path)).resolve()
@@ -177,6 +179,29 @@ class NoCacheHandler(http.server.SimpleHTTPRequestHandler):
         sys.stderr.write("[%s] %s\n" % (self.log_date_time_string(), format % args))
 
 
+class HttpsServer(http.server.ThreadingHTTPServer):
+    """每條連線在自己的執行緒裡做 TLS 交握。
+
+    若直接包住監聽用的 socket，交握會在主執行緒的 accept() 裡進行，
+    只要有一個連線遲遲不完成交握，其他裝置就全部連不上。
+    """
+
+    HANDSHAKE_TIMEOUT = 10
+
+    def __init__(self, address, handler, ctx: ssl.SSLContext) -> None:
+        super().__init__(address, handler)
+        self.ssl_context = ctx
+
+    def process_request_thread(self, request, client_address) -> None:
+        try:
+            request.settimeout(self.HANDSHAKE_TIMEOUT)
+            request = self.ssl_context.wrap_socket(request, server_side=True)
+        except OSError:  # 含逾時，以及手機尚未信任憑證時的 SSLError
+            self.shutdown_request(request)
+            return
+        super().process_request_thread(request, client_address)
+
+
 def main() -> None:
     port = 8443
     if len(sys.argv) > 1:
@@ -188,8 +213,7 @@ def main() -> None:
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.load_cert_chain(certfile=str(CERT), keyfile=str(KEY))
 
-    httpd = http.server.ThreadingHTTPServer(("0.0.0.0", port), NoCacheHandler)
-    httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True)
+    httpd = HttpsServer(("0.0.0.0", port), NoCacheHandler, ctx)
 
     ips = get_lan_ips()
     print("=" * 60)
