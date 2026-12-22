@@ -2,6 +2,7 @@ import { createAppState } from './state.js';
 import { waitForPaint, setStatusPanel, hideStatusPanel } from './ui.js';
 import { prepareImageFile } from './image-loader.js';
 import { getJsPdfConstructor, loadImageFromDataUrl, isCardShaped, createCardSheetPdf } from './pdf-export.js';
+import { detectAspectRatio } from './aspect-ratio.js';
 import { disposeCvResources, createDetectionMatFromImage } from './detection/opencv.js';
 import { supportsCanvasFilter, isNeutralFilter, renderFiltered } from './preview-filter.js';
 import { estimateBlurSigma } from './sharpness.js';
@@ -221,14 +222,32 @@ export function initScannerApp() {
         });
     }
 
+    let pagesExported = false;
+
+    function hasUnsavedResult() {
+        return document.getElementById('resultCard').style.display === 'block' && !resultSaved;
+    }
+
     // 重新載入頁面會遺失的內容（掃描結果只存在記憶體裡）；沒有則回傳空字串
     function getUnsavedWork() {
         const items = [];
         if (state.pdfPages.length) items.push(`已加入的 ${state.pdfPages.length} 頁文件`);
-        if (document.getElementById('resultCard').style.display === 'block' && !resultSaved) {
-            items.push('目前這張還沒保存的結果');
-        }
+        if (hasUnsavedResult()) items.push('目前這張還沒保存的結果');
         return items.join('和');
+    }
+
+    // 關閉或重新整理前提醒；文字由瀏覽器決定，不能自訂。
+    // 多頁文件匯出過就不再提醒，之後又加入新的頁面才會恢復
+    let unloadWarningEnabled = true;
+    window.addEventListener('beforeunload', (e) => {
+        const hasUnexportedPages = state.pdfPages.length > 0 && !pagesExported;
+        if (!unloadWarningEnabled || (!hasUnexportedPages && !hasUnsavedResult())) return;
+        e.preventDefault();
+        e.returnValue = ''; // 舊版瀏覽器需要
+    });
+    // 使用者已經在 App 內確認過要重新載入（例如套用更新），不要再問第二次
+    function disableUnloadWarning() {
+        unloadWarningEnabled = false;
     }
 
     function updatePdfCartVisibility() {
@@ -405,7 +424,23 @@ export function initScannerApp() {
         return issues;
     }
 
+    const aspectRatioSelect = document.getElementById('aspectRatio');
+
+    // 選「自動」時依目前角點判斷；回傳長邊 / 短邊，0 = 自由比例
+    function getSelectedAspectRatio() {
+        if (aspectRatioSelect.value !== 'auto') return parseFloat(aspectRatioSelect.value);
+        return detectAspectRatio(points, imageObj.width, imageObj.height).ratio;
+    }
+
+    // 把自動判斷的結果寫在選項上，裁切前就看得到
+    function updateAutoRatioLabel() {
+        const label = points.length === 4 && imageObj.width
+            ? detectAspectRatio(points, imageObj.width, imageObj.height).label : '';
+        aspectRatioSelect.querySelector('option[value="auto"]').textContent = label ? `🎯 自動：${label}` : '🎯 自動比例';
+    }
+
     function updateQualityCheckNotice() {
+        updateAutoRatioLabel();
         const issues = [...state.imageQualityIssues, ...getCropQualityIssues()];
         const hasIssues = issues.length > 0;
         const message = hasIssues
@@ -875,6 +910,7 @@ export function initScannerApp() {
     const handleFileSelect = async (e) => {
         if (!e.target.files[0]) return;
         let file = e.target.files[0];
+        cancelProcessing();
 
         setImagePrepStatus('正在讀取圖片', '已收到照片，正在解碼並準備預覽。');
         await waitForPaint();
@@ -934,12 +970,24 @@ export function initScannerApp() {
         });
     }
 
+    // 貼上會直接換掉目前的畫面，有還沒保存的內容時先確認
+    function confirmReplaceByPaste() {
+        if (hasUnsavedResult()) {
+            return window.confirm('這張還沒下載也沒加入多頁，貼上新圖片就沒了。要繼續嗎？');
+        }
+        if (pointsDirty && document.getElementById('editorCard').style.display === 'block') {
+            return window.confirm('貼上新圖片會換掉目前正在調整的照片。要繼續嗎？');
+        }
+        return true;
+    }
+
     // 支援從剪貼簿貼上照片
     window.addEventListener('paste', (e) => {
         const items = (e.clipboardData || window.clipboardData).items;
         for (let i = 0; i < items.length; i++) {
             if (items[i].kind === 'file' && items[i].type.startsWith('image/')) {
                 const file = items[i].getAsFile();
+                if (!confirmReplaceByPaste()) break;
                 handleFileSelect({ target: { files: [file], value: '' } }); // 模擬 input change 事件
                 break; // 找到第一張圖片就停止並處理
             }
@@ -954,6 +1002,7 @@ export function initScannerApp() {
             const proceed = window.confirm('旋轉會蓋掉你目前的手動微調，確定要旋轉嗎？');
             if (!proceed) return;
         }
+        cancelProcessing();
 
         // 建立離線畫布來進行影像旋轉
         const offCanvas = document.createElement('canvas');
@@ -1043,7 +1092,8 @@ export function initScannerApp() {
     }
 
     // 建立三演算法共用的前置處理管線
-    function preprocessForDetection() {
+    // canny：指定邊緣門檻 { lower, upper }；不指定就依畫面亮度計算
+    function preprocessForDetection(canny = null) {
         const targetSize = getDetectionTargetSize();
         const detectionInput = createDetectionMatFromImage(cv, imageObj, targetSize);
         const resized = detectionInput.mat;
@@ -1052,7 +1102,7 @@ export function initScannerApp() {
         cv.cvtColor(resized, gray, cv.COLOR_RGBA2GRAY, 0);
         const blur = new cv.Mat();
         cv.GaussianBlur(gray, blur, new cv.Size(5, 5), 0, 0, cv.BORDER_DEFAULT);
-        const { lower, upper } = computeAdaptiveCannyThresholds(blur);
+        const { lower, upper } = canny || computeAdaptiveCannyThresholds(blur);
         const edged = new cv.Mat();
         cv.Canny(blur, edged, lower, upper);
         return {
@@ -1240,11 +1290,11 @@ export function initScannerApp() {
     }
 
     // Canny + Hough：算出候選四邊形 (未套用)，回傳 { quad, score } 或 null
-    function computeByCannyHough() {
+    function computeByCannyHough(canny) {
         if (!cvReady) return null;
         let stage = null, morphKernel = null, lines = null;
         try {
-            stage = preprocessForDetection();
+            stage = preprocessForDetection(canny);
             const { edged, w, h, ratio } = stage;
             morphKernel = cv.Mat.ones(3, 3, cv.CV_8U);
             cv.morphologyEx(edged, edged, cv.MORPH_CLOSE, morphKernel, new cv.Point(-1, -1), 1);
@@ -1305,11 +1355,11 @@ export function initScannerApp() {
     // RANSAC：算出候選四邊形 (未套用)
     // 1. 逐條找出直線（只採計梯度方向與直線垂直的邊緣點，背景雜訊大多會被排除）
     // 2. 水平 / 垂直線兩兩組成四邊形，挑四邊最貼合邊緣的一組
-    function computeByRansac() {
+    function computeByRansac(canny) {
         if (!cvReady) return null;
         let stage = null;
         try {
-            stage = preprocessForDetection();
+            stage = preprocessForDetection(canny);
             const { edged, blur, w, h, ratio } = stage;
             const data = edged.data;
             const gray = blur.data;
@@ -1434,12 +1484,12 @@ export function initScannerApp() {
     }
 
     // Canny + 輪廓多邊形近似：把 autoDetectCornersLocal 內部改為回傳候選（不套用）
-    function computeByContour() {
+    function computeByContour(canny) {
         if (!cvReady) return null;
         let stage = null, morphKernel = null, contours = null, hierarchy = null;
         const sortableContours = [];
         try {
-            stage = preprocessForDetection();
+            stage = preprocessForDetection(canny);
             const { edged, w, h, ratio } = stage;
             morphKernel = cv.Mat.ones(5, 5, cv.CV_8U);
             cv.morphologyEx(edged, edged, cv.MORPH_CLOSE, morphKernel, new cv.Point(-1, -1), 2);
@@ -1495,50 +1545,109 @@ export function initScannerApp() {
         }
     }
 
-    // 舊 API 相容：applyDetection wrappers
-    function detectByCannyHough() {
-        const r = computeByCannyHough();
-        return r ? applyDetectionResult(r.quad) : false;
+    // 比較四條邊的內外側亮度：1 = 四邊內側都較亮（紙張）、-1 = 都較暗（深色證件、文字區塊）、
+    // 0 = 不一致或沒有差別（表格框線、木紋、反光）
+    function getInnerContrast(quad) {
+        let stage = null;
+        try {
+            stage = preprocessForDetection();
+            const { blur, w, h, ratio } = stage;
+            const gray = blur.data;
+            const pts = quad.map(p => ({ x: p.x / ratio, y: p.y / ratio }));
+            const cx = (pts[0].x + pts[1].x + pts[2].x + pts[3].x) / 4;
+            const cy = (pts[0].y + pts[1].y + pts[2].y + pts[3].y) / 4;
+            const near = Math.max(3, Math.min(w, h) * 0.006);
+            const offsets = [near, near * 1.5, near * 2];
+            const at = (x, y) => gray[clampNumber(Math.round(y), 0, h - 1) * w + clampNumber(Math.round(x), 0, w - 1)];
+            const samples = 40;
+
+            const sides = pts.map((p, i) => {
+                const q = pts[(i + 1) % 4];
+                const len = Math.hypot(q.x - p.x, q.y - p.y) || 1;
+                let nx = -(q.y - p.y) / len, ny = (q.x - p.x) / len;
+                if (nx * (cx - p.x) + ny * (cy - p.y) < 0) { nx = -nx; ny = -ny; } // 法線朝內
+                let brighter = 0, total = 0;
+                for (let k = 0; k < samples; k++) {
+                    const t = 0.08 + 0.84 * k / (samples - 1); // 避開角落（證件有圓角）
+                    const x = p.x + (q.x - p.x) * t, y = p.y + (q.y - p.y) * t;
+                    const diff = offsets.reduce((sum, d) =>
+                        sum + at(x + nx * d, y + ny * d) - at(x - nx * d, y - ny * d), 0) / offsets.length;
+                    total += diff;
+                    if (diff > 0) brighter++;
+                }
+                return { mean: total / samples, brighter: brighter / samples };
+            });
+            if (sides.every(side => side.mean >= 2 && side.brighter >= 0.8)) return 1;
+            if (sides.every(side => side.mean <= -2 && side.brighter <= 0.2)) return -1;
+            return 0;
+        } finally {
+            if (stage) disposeCvResources(stage.resized, stage.gray, stage.blur, stage.edged);
+        }
     }
-    function detectByRansac() {
-        const r = computeByRansac();
-        return r ? applyDetectionResult(r.quad) : false;
+
+    const DETECTION_RUNNERS = {
+        'canny-hough': computeByCannyHough,
+        'canny-contour': computeByContour,
+        ransac: computeByRansac
+    };
+    // 淺色桌面拍白紙時，依亮度算出的門檻會高到什麼都抓不到，這時才依序放寬重試
+    const RELAXED_CANNY = [{ lower: 20, upper: 60 }, { lower: 10, upper: 30 }];
+
+    // outer 是否把 inner 整個包住，而且明顯比較大
+    function enclosesQuad(outer, inner) {
+        if (getPolygonArea(outer) < getPolygonArea(inner) * 1.1) return false;
+        const cx = (outer[0].x + outer[2].x) / 2, cy = (outer[0].y + outer[2].y) / 2;
+        return outer.every((p, i) => {
+            const q = outer[(i + 1) % 4];
+            const side = pt => (q.x - p.x) * (pt.y - p.y) - (q.y - p.y) * (pt.x - p.x);
+            const inside = Math.sign(side({ x: cx, y: cy }));
+            return inner.every(pt => side(pt) * inside > 0);
+        });
     }
-    function detectByContourApprox() {
-        const r = computeByContour();
-        return r ? applyDetectionResult(r.quad) : false;
+
+    // 依序執行指定的演算法，套用分數最高的結果
+    async function detectWith(names) {
+        if (!cvReady) return false;
+        const source = imageObj.src;
+        const pointsBefore = JSON.stringify(points);
+        // 偵測途中換了照片，或使用者已經自己動手調整，就不要再蓋掉
+        const isOutdated = () => imageObj.src !== source || JSON.stringify(points) !== pointsBefore;
+
+        // 內側不比外側亮的結果，可能只是紙上的表格或文字區塊。先留著，
+        // 放寬門檻找包住它的紙邊，找不到才用它
+        let held = null;
+        for (const canny of [null, ...RELAXED_CANNY]) {
+            const results = [];
+            for (const name of names) {
+                const res = DETECTION_RUNNERS[name](canny);
+                if (res) {
+                    const contrast = getInnerContrast(res.quad);
+                    const reliable = !canny || contrast !== 0; // 放寬門檻後雜訊變多，要求比較嚴
+                    if (reliable && (!held || enclosesQuad(res.quad, held.quad))) results.push({ ...res, name, contrast });
+                }
+                // 每個之間讓步一次，避免佔滿主緒
+                await new Promise(resolve => setTimeout(resolve, 0));
+                if (isOutdated()) return false;
+            }
+            if (!results.length) continue;
+            results.sort((a, b) => b.score - a.score);
+            held = results[0];
+            if (held.contrast === 1) break;
+        }
+        if (!held) return false;
+        console.log(`✅ 偵測選用 ${held.name}（分數 ${held.score.toFixed(2)}）`);
+        return applyDetectionResult(held.quad);
     }
 
     // 自動：三個演算法都跑一次，挑分數最高的結果
-    async function detectByAuto() {
-        if (!cvReady) return false;
-        const results = [];
-        // 依序執行並在每個之間讓步一次 (setTimeout 0) 避免佔滿主緒
-        const runners = [
-            { name: 'hough', fn: computeByCannyHough },
-            { name: 'contour', fn: computeByContour },
-            { name: 'ransac', fn: computeByRansac }
-        ];
-        for (const r of runners) {
-            const res = r.fn();
-            if (res) results.push({ ...res, name: r.name });
-            await new Promise(res2 => setTimeout(res2, 0));
-        }
-        if (!results.length) return false;
-        results.sort((a, b) => b.score - a.score);
-        const best = results[0];
-        console.log(`✅ 自動偵測選用 ${best.name}（分數 ${best.score.toFixed(2)}；候選 ${results.length} 個）`);
-        return applyDetectionResult(best.quad);
+    function detectByAuto() {
+        return detectWith(Object.keys(DETECTION_RUNNERS));
     }
 
     // 根據下拉選單挑選的演算法執行偵測
     async function runDetectionByAlgo(algo) {
         if (!algo) algo = getCurrentDetectionAlgo();
-        if (!cvReady) return false;
-        if (algo === 'auto') return detectByAuto();
-        if (algo === 'ransac') return detectByRansac();
-        if (algo === 'canny-contour') return detectByContourApprox();
-        return detectByCannyHough();
+        return DETECTION_RUNNERS[algo] ? detectWith([algo]) : detectByAuto();
     }
 
     // 軟體濾鏡的整張預覽：先縮小再運算並快取，拖曳角點時不必每一幀重算
@@ -2157,7 +2266,7 @@ export function initScannerApp() {
     function collectProcessParams() {
         return {
             points: points.map(p => ({ x: p.x, y: p.y })),
-            aspectRatio: parseFloat(document.getElementById('aspectRatio').value),
+            aspectRatio: getSelectedAspectRatio(),
             outputRes: parseInt(document.getElementById('outputResolution').value, 10),
             filters: {
                 whiteBalance: !!document.getElementById('chkWhiteBalance')?.checked,
@@ -2205,16 +2314,31 @@ export function initScannerApp() {
     // ==========================================
     // 5. 核心影像處理管線 (OpenCV.js) — 有 Worker 就走 Worker，沒有就主緒 fallback
     // ==========================================
+    // 裁切是非同步的：途中換照片或旋轉時，把編號加一讓舊的裁切作廢，結果才不會蓋掉新畫面
+    let processJobId = 0;
+    function endProcessing() {
+        loading.style.display = 'none';
+        processBtn.disabled = !cvReady;
+        if (processBtnLabel) processBtnLabel.textContent = '裁切圖片';
+    }
+    function cancelProcessing() {
+        processJobId++;
+        endProcessing();
+    }
+
     processBtn.addEventListener('click', async () => {
         if (!cvReady) {
             setEngineStatus('影像引擎仍在背景載入，請稍候幾秒再裁切。');
             updateProcessButtonState();
             return;
         }
+        const jobId = ++processJobId;
+        const isCancelled = () => jobId !== processJobId;
         loading.style.display = 'block'; processBtn.disabled = true;
 
         // 稍微延遲以確保瀏覽器有空檔渲染 Loading UI
         await new Promise(resolve => setTimeout(resolve, 50));
+        if (isCancelled()) return;
 
         const params = collectProcessParams();
 
@@ -2225,6 +2349,7 @@ export function initScannerApp() {
                 initOpencvWorker(),
                 new Promise(resolve => setTimeout(() => resolve(false), WORKER_READY_WAIT_MS))
             ]);
+            if (isCancelled()) return;
             if (workerReady && workerAvailable) {
                 const bitmap = await createImageBitmap(imageObj);
                 const workerRes = await postWorker('process', {
@@ -2236,13 +2361,13 @@ export function initScannerApp() {
                 }, [bitmap]);
                 // 轉成 data URL 讓 download / share / addToPdf / downloadPdf 那幾個 handler 通用
                 const dataUrl = await blobToDataURL(workerRes.blob);
+                if (isCancelled()) return;
                 showResultCard(dataUrl, workerRes.width, workerRes.height, workerRes.blob.size);
-                loading.style.display = 'none';
-                processBtn.disabled = false;
-                if (processBtnLabel) processBtnLabel.textContent = '裁切圖片';
+                endProcessing();
                 return; // 完成
             }
         } catch (err) {
+            if (isCancelled()) return;
             console.warn('Worker 處理失敗，改用主緒 pipeline', err);
         }
 
@@ -2302,7 +2427,7 @@ export function initScannerApp() {
             let hB = Math.hypot(tl.x - bl.x, tl.y - bl.y);
             let maxHeight = Math.max(hA, hB);
 
-            const selectedRatio = parseFloat(document.getElementById('aspectRatio').value);
+            const selectedRatio = params.aspectRatio;
             let finalW, finalH;
             if (selectedRatio === 0) {
                 // 自由比例：以偵測到的四邊形實際比例決定
@@ -2344,6 +2469,7 @@ export function initScannerApp() {
             const yieldToUI = () => new Promise(r => setTimeout(r, 0));
 
             await yieldToUI();
+            if (isCancelled()) return;
 
             // --------------------------------------------------
             // 步驟 3a：自動白平衡 (Gray-world) — 讓紙張回到中性白
@@ -2537,6 +2663,7 @@ export function initScannerApp() {
             // --------------------------------------------------
             // 步驟 8：輸出結果至畫布與清理記憶體
             // --------------------------------------------------
+            if (isCancelled()) return;
             cv.imshow('offscreenCanvas', finalResult);
             document.getElementById('resultImage').src = document.getElementById('offscreenCanvas').toDataURL('image/jpeg', 0.95);
             document.getElementById('resultSize').textContent = ''; // 清空舊的檔案大小
@@ -2552,6 +2679,7 @@ export function initScannerApp() {
             window.scrollTo({ top: 0, behavior: 'smooth' });
 
         } catch(err) {
+            if (isCancelled()) return;
             console.error("OpenCV Processing Error:", err);
             alert("處理圖片時發生錯誤！");
         } finally {
@@ -2560,9 +2688,7 @@ export function initScannerApp() {
                 maxSharpened, sharpenKernel, tempImg, hsv, channels, saturationChannel,
                 finalResult, grayMat
             );
-            loading.style.display = 'none';
-            processBtn.disabled = false;
-            if (processBtnLabel) processBtnLabel.textContent = '裁切圖片';
+            if (!isCancelled()) endProcessing();
         }
     });
 
@@ -2632,6 +2758,7 @@ export function initScannerApp() {
         if (!dataUrl || (!dataUrl.startsWith('data:image') && !dataUrl.startsWith('blob:'))) return;
 
         state.pdfPages.push(dataUrl);
+        pagesExported = false;
         pdfPageCount.textContent = state.pdfPages.length;
         resultSaved = true;
         // 觸發右下角 badge 飛入動畫
@@ -2684,6 +2811,7 @@ export function initScannerApp() {
             }
 
             pdf.save('multi_page_scan.pdf');
+            pagesExported = true;
         } catch (err) {
             console.error('多頁 PDF 匯出失敗', err);
             alert('匯出 PDF 時發生錯誤，請稍後再試。');
@@ -2715,6 +2843,7 @@ export function initScannerApp() {
 
             const pdf = await createCardSheetPdf(images);
             pdf.save('id_card_a4.pdf');
+            pagesExported = true;
         } catch (err) {
             console.error('證件拼版匯出失敗', err);
             alert('匯出證件拼版時發生錯誤，請稍後再試。');
@@ -2914,6 +3043,7 @@ export function initScannerApp() {
 
     // 處理重拍/退回首頁邏輯
     btnRetake.addEventListener('click', () => {
+        cancelProcessing();
         document.getElementById('editorCard').style.display = 'none';
         document.getElementById('uploadCard').style.display = 'block';
         updatePdfCartVisibility();
@@ -2946,6 +3076,7 @@ export function initScannerApp() {
         onOpenCvReady,
         onOpenCvError,
         onOpenCvSlow,
-        getUnsavedWork
+        getUnsavedWork,
+        disableUnloadWarning
     };
 }
