@@ -7,7 +7,10 @@ const scannerApp = initScannerApp();
 document.body.addEventListener('touchstart', () => {}, { passive: true });
 
 registerServiceWorker('./sw.js', {
-    onUpdateReady: applyUpdate => showUpdateToast(applyUpdate, scannerApp.getUnsavedWork)
+    onUpdateReady: applyUpdate => showUpdateToast(() => {
+        scannerApp.disableUnloadWarning();
+        applyUpdate();
+    }, scannerApp.getUnsavedWork)
 });
 
 loadOpenCv(new URL('../vendor/opencv-4.8.0.js', import.meta.url).href, {

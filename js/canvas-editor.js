@@ -2,6 +2,7 @@ import { createAppState } from './state.js';
 import { waitForPaint, setStatusPanel, hideStatusPanel } from './ui.js';
 import { prepareImageFile } from './image-loader.js';
 import { getJsPdfConstructor, loadImageFromDataUrl, isCardShaped, createCardSheetPdf } from './pdf-export.js';
+import { detectAspectRatio } from './aspect-ratio.js';
 import { disposeCvResources, createDetectionMatFromImage } from './detection/opencv.js';
 import { supportsCanvasFilter, isNeutralFilter, renderFiltered } from './preview-filter.js';
 import { estimateBlurSigma } from './sharpness.js';
@@ -221,14 +222,32 @@ export function initScannerApp() {
         });
     }
 
+    let pagesExported = false;
+
+    function hasUnsavedResult() {
+        return document.getElementById('resultCard').style.display === 'block' && !resultSaved;
+    }
+
     // 重新載入頁面會遺失的內容（掃描結果只存在記憶體裡）；沒有則回傳空字串
     function getUnsavedWork() {
         const items = [];
         if (state.pdfPages.length) items.push(`已加入的 ${state.pdfPages.length} 頁文件`);
-        if (document.getElementById('resultCard').style.display === 'block' && !resultSaved) {
-            items.push('目前這張還沒保存的結果');
-        }
+        if (hasUnsavedResult()) items.push('目前這張還沒保存的結果');
         return items.join('和');
+    }
+
+    // 關閉或重新整理前提醒；文字由瀏覽器決定，不能自訂。
+    // 多頁文件匯出過就不再提醒，之後又加入新的頁面才會恢復
+    let unloadWarningEnabled = true;
+    window.addEventListener('beforeunload', (e) => {
+        const hasUnexportedPages = state.pdfPages.length > 0 && !pagesExported;
+        if (!unloadWarningEnabled || (!hasUnexportedPages && !hasUnsavedResult())) return;
+        e.preventDefault();
+        e.returnValue = ''; // 舊版瀏覽器需要
+    });
+    // 使用者已經在 App 內確認過要重新載入（例如套用更新），不要再問第二次
+    function disableUnloadWarning() {
+        unloadWarningEnabled = false;
     }
 
     function updatePdfCartVisibility() {
@@ -405,7 +424,23 @@ export function initScannerApp() {
         return issues;
     }
 
+    const aspectRatioSelect = document.getElementById('aspectRatio');
+
+    // 選「自動」時依目前角點判斷；回傳長邊 / 短邊，0 = 自由比例
+    function getSelectedAspectRatio() {
+        if (aspectRatioSelect.value !== 'auto') return parseFloat(aspectRatioSelect.value);
+        return detectAspectRatio(points, imageObj.width, imageObj.height).ratio;
+    }
+
+    // 把自動判斷的結果寫在選項上，裁切前就看得到
+    function updateAutoRatioLabel() {
+        const label = points.length === 4 && imageObj.width
+            ? detectAspectRatio(points, imageObj.width, imageObj.height).label : '';
+        aspectRatioSelect.querySelector('option[value="auto"]').textContent = label ? `🎯 自動：${label}` : '🎯 自動比例';
+    }
+
     function updateQualityCheckNotice() {
+        updateAutoRatioLabel();
         const issues = [...state.imageQualityIssues, ...getCropQualityIssues()];
         const hasIssues = issues.length > 0;
         const message = hasIssues
@@ -875,6 +910,7 @@ export function initScannerApp() {
     const handleFileSelect = async (e) => {
         if (!e.target.files[0]) return;
         let file = e.target.files[0];
+        cancelProcessing();
 
         setImagePrepStatus('正在讀取圖片', '已收到照片，正在解碼並準備預覽。');
         await waitForPaint();
@@ -934,12 +970,24 @@ export function initScannerApp() {
         });
     }
 
+    // 貼上會直接換掉目前的畫面，有還沒保存的內容時先確認
+    function confirmReplaceByPaste() {
+        if (hasUnsavedResult()) {
+            return window.confirm('這張還沒下載也沒加入多頁，貼上新圖片就沒了。要繼續嗎？');
+        }
+        if (pointsDirty && document.getElementById('editorCard').style.display === 'block') {
+            return window.confirm('貼上新圖片會換掉目前正在調整的照片。要繼續嗎？');
+        }
+        return true;
+    }
+
     // 支援從剪貼簿貼上照片
     window.addEventListener('paste', (e) => {
         const items = (e.clipboardData || window.clipboardData).items;
         for (let i = 0; i < items.length; i++) {
             if (items[i].kind === 'file' && items[i].type.startsWith('image/')) {
                 const file = items[i].getAsFile();
+                if (!confirmReplaceByPaste()) break;
                 handleFileSelect({ target: { files: [file], value: '' } }); // 模擬 input change 事件
                 break; // 找到第一張圖片就停止並處理
             }
@@ -954,6 +1002,7 @@ export function initScannerApp() {
             const proceed = window.confirm('旋轉會蓋掉你目前的手動微調，確定要旋轉嗎？');
             if (!proceed) return;
         }
+        cancelProcessing();
 
         // 建立離線畫布來進行影像旋轉
         const offCanvas = document.createElement('canvas');
@@ -2157,7 +2206,7 @@ export function initScannerApp() {
     function collectProcessParams() {
         return {
             points: points.map(p => ({ x: p.x, y: p.y })),
-            aspectRatio: parseFloat(document.getElementById('aspectRatio').value),
+            aspectRatio: getSelectedAspectRatio(),
             outputRes: parseInt(document.getElementById('outputResolution').value, 10),
             filters: {
                 whiteBalance: !!document.getElementById('chkWhiteBalance')?.checked,
@@ -2205,16 +2254,31 @@ export function initScannerApp() {
     // ==========================================
     // 5. 核心影像處理管線 (OpenCV.js) — 有 Worker 就走 Worker，沒有就主緒 fallback
     // ==========================================
+    // 裁切是非同步的：途中換照片或旋轉時，把編號加一讓舊的裁切作廢，結果才不會蓋掉新畫面
+    let processJobId = 0;
+    function endProcessing() {
+        loading.style.display = 'none';
+        processBtn.disabled = !cvReady;
+        if (processBtnLabel) processBtnLabel.textContent = '裁切圖片';
+    }
+    function cancelProcessing() {
+        processJobId++;
+        endProcessing();
+    }
+
     processBtn.addEventListener('click', async () => {
         if (!cvReady) {
             setEngineStatus('影像引擎仍在背景載入，請稍候幾秒再裁切。');
             updateProcessButtonState();
             return;
         }
+        const jobId = ++processJobId;
+        const isCancelled = () => jobId !== processJobId;
         loading.style.display = 'block'; processBtn.disabled = true;
 
         // 稍微延遲以確保瀏覽器有空檔渲染 Loading UI
         await new Promise(resolve => setTimeout(resolve, 50));
+        if (isCancelled()) return;
 
         const params = collectProcessParams();
 
@@ -2225,6 +2289,7 @@ export function initScannerApp() {
                 initOpencvWorker(),
                 new Promise(resolve => setTimeout(() => resolve(false), WORKER_READY_WAIT_MS))
             ]);
+            if (isCancelled()) return;
             if (workerReady && workerAvailable) {
                 const bitmap = await createImageBitmap(imageObj);
                 const workerRes = await postWorker('process', {
@@ -2236,13 +2301,13 @@ export function initScannerApp() {
                 }, [bitmap]);
                 // 轉成 data URL 讓 download / share / addToPdf / downloadPdf 那幾個 handler 通用
                 const dataUrl = await blobToDataURL(workerRes.blob);
+                if (isCancelled()) return;
                 showResultCard(dataUrl, workerRes.width, workerRes.height, workerRes.blob.size);
-                loading.style.display = 'none';
-                processBtn.disabled = false;
-                if (processBtnLabel) processBtnLabel.textContent = '裁切圖片';
+                endProcessing();
                 return; // 完成
             }
         } catch (err) {
+            if (isCancelled()) return;
             console.warn('Worker 處理失敗，改用主緒 pipeline', err);
         }
 
@@ -2302,7 +2367,7 @@ export function initScannerApp() {
             let hB = Math.hypot(tl.x - bl.x, tl.y - bl.y);
             let maxHeight = Math.max(hA, hB);
 
-            const selectedRatio = parseFloat(document.getElementById('aspectRatio').value);
+            const selectedRatio = params.aspectRatio;
             let finalW, finalH;
             if (selectedRatio === 0) {
                 // 自由比例：以偵測到的四邊形實際比例決定
@@ -2344,6 +2409,7 @@ export function initScannerApp() {
             const yieldToUI = () => new Promise(r => setTimeout(r, 0));
 
             await yieldToUI();
+            if (isCancelled()) return;
 
             // --------------------------------------------------
             // 步驟 3a：自動白平衡 (Gray-world) — 讓紙張回到中性白
@@ -2537,6 +2603,7 @@ export function initScannerApp() {
             // --------------------------------------------------
             // 步驟 8：輸出結果至畫布與清理記憶體
             // --------------------------------------------------
+            if (isCancelled()) return;
             cv.imshow('offscreenCanvas', finalResult);
             document.getElementById('resultImage').src = document.getElementById('offscreenCanvas').toDataURL('image/jpeg', 0.95);
             document.getElementById('resultSize').textContent = ''; // 清空舊的檔案大小
@@ -2552,6 +2619,7 @@ export function initScannerApp() {
             window.scrollTo({ top: 0, behavior: 'smooth' });
 
         } catch(err) {
+            if (isCancelled()) return;
             console.error("OpenCV Processing Error:", err);
             alert("處理圖片時發生錯誤！");
         } finally {
@@ -2560,9 +2628,7 @@ export function initScannerApp() {
                 maxSharpened, sharpenKernel, tempImg, hsv, channels, saturationChannel,
                 finalResult, grayMat
             );
-            loading.style.display = 'none';
-            processBtn.disabled = false;
-            if (processBtnLabel) processBtnLabel.textContent = '裁切圖片';
+            if (!isCancelled()) endProcessing();
         }
     });
 
@@ -2632,6 +2698,7 @@ export function initScannerApp() {
         if (!dataUrl || (!dataUrl.startsWith('data:image') && !dataUrl.startsWith('blob:'))) return;
 
         state.pdfPages.push(dataUrl);
+        pagesExported = false;
         pdfPageCount.textContent = state.pdfPages.length;
         resultSaved = true;
         // 觸發右下角 badge 飛入動畫
@@ -2684,6 +2751,7 @@ export function initScannerApp() {
             }
 
             pdf.save('multi_page_scan.pdf');
+            pagesExported = true;
         } catch (err) {
             console.error('多頁 PDF 匯出失敗', err);
             alert('匯出 PDF 時發生錯誤，請稍後再試。');
@@ -2715,6 +2783,7 @@ export function initScannerApp() {
 
             const pdf = await createCardSheetPdf(images);
             pdf.save('id_card_a4.pdf');
+            pagesExported = true;
         } catch (err) {
             console.error('證件拼版匯出失敗', err);
             alert('匯出證件拼版時發生錯誤，請稍後再試。');
@@ -2914,6 +2983,7 @@ export function initScannerApp() {
 
     // 處理重拍/退回首頁邏輯
     btnRetake.addEventListener('click', () => {
+        cancelProcessing();
         document.getElementById('editorCard').style.display = 'none';
         document.getElementById('uploadCard').style.display = 'block';
         updatePdfCartVisibility();
@@ -2946,6 +3016,7 @@ export function initScannerApp() {
         onOpenCvReady,
         onOpenCvError,
         onOpenCvSlow,
-        getUnsavedWork
+        getUnsavedWork,
+        disableUnloadWarning
     };
 }
