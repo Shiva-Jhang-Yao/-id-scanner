@@ -1,7 +1,7 @@
 import { createAppState } from './state.js';
 import { waitForPaint, setStatusPanel, hideStatusPanel } from './ui.js';
 import { prepareImageFile } from './image-loader.js';
-import { getJsPdfConstructor, loadImageFromDataUrl } from './pdf-export.js';
+import { getJsPdfConstructor, loadImageFromDataUrl, isCardShaped, createCardSheetPdf } from './pdf-export.js';
 import { disposeCvResources, createDetectionMatFromImage } from './detection/opencv.js';
 import { supportsCanvasFilter, isNeutralFilter, renderFiltered } from './preview-filter.js';
 import { estimateBlurSigma } from './sharpness.js';
@@ -44,6 +44,8 @@ export function initScannerApp() {
     const btnClearPdfCart = document.getElementById('btnClearPdfCart');
     const btnGenerateMultiPdf = document.getElementById('btnGenerateMultiPdf');
     const btnPreviewPdfCart = document.getElementById('btnPreviewPdfCart');
+    const cardSheetButtons = [document.getElementById('btnCardSheet'), document.getElementById('btnPreviewCardSheet')];
+    const pdfPreviewActions = document.getElementById('pdfPreviewActions');
     const pdfPreviewModal = document.getElementById('pdfPreviewModal');
     const btnClosePreview = document.getElementById('btnClosePreview');
     const pdfPreviewGallery = document.getElementById('pdfPreviewGallery');
@@ -2680,6 +2682,38 @@ export function initScannerApp() {
         }
     });
 
+    // 證件拼版：每 2 頁拼成一張 A4（上正面、下反面，實際大小）
+    async function exportCardSheets() {
+        if (state.pdfPages.length === 0) return;
+        const labels = cardSheetButtons.map(btn => btn.textContent);
+        cardSheetButtons.forEach(btn => { btn.disabled = true; btn.textContent = '⏳ 處理中...'; });
+        try {
+            const images = await Promise.all(state.pdfPages.map(loadImageFromDataUrl));
+
+            const warnings = [];
+            const notCards = images.flatMap((img, i) => (isCardShaped(img) ? [] : [i + 1]));
+            if (notCards.length) {
+                warnings.push(`第 ${notCards.join('、')} 頁不像證件的比例，會縮小到證件大小。`);
+            }
+            if (images.length % 2 === 1) {
+                warnings.push(images.length === 1
+                    ? '目前只有 1 頁，拼版會只有正面。'
+                    : `共 ${images.length} 頁，最後一張 A4 會只有一面。`);
+            }
+            if (warnings.length && !confirm(`${warnings.join('\n')}\n仍要匯出嗎？`)) return;
+
+            const pdf = await createCardSheetPdf(images);
+            pdf.save('id_card_a4.pdf');
+        } catch (err) {
+            console.error('證件拼版匯出失敗', err);
+            alert('匯出證件拼版時發生錯誤，請稍後再試。');
+        } finally {
+            cardSheetButtons.forEach((btn, i) => { btn.disabled = false; btn.textContent = labels[i]; });
+        }
+    }
+    cardSheetButtons.forEach(btn => btn.addEventListener('click', exportCardSheets));
+    document.getElementById('btnPreviewExportPdf').addEventListener('click', () => btnGenerateMultiPdf.click());
+
     // 頁面排序按鈕：HTML5 拖放在觸控裝置上不可靠，手機改用按鈕調整順序
     function createMoveButton(symbol, label, from, to) {
         const btn = document.createElement('button');
@@ -2699,6 +2733,7 @@ export function initScannerApp() {
     // 處理多頁文件預覽與刪除邏輯
     function renderPdfPreview() {
         pdfPreviewGallery.innerHTML = '';
+        pdfPreviewActions.classList.toggle('is-hidden', state.pdfPages.length === 0);
         if (state.pdfPages.length === 0) {
             pdfPreviewEmpty.style.display = 'block';
         } else {
