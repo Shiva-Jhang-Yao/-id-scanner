@@ -90,6 +90,14 @@
         <button class="snap-toast-action snap-toast-off" id="snapToastDisable" type="button">關掉</button>
     </div>
 
+    <!-- 有新版本可用；編輯照片時不顯示，避免擋到操作 -->
+    <div id="updateToast" class="snap-toast update-toast is-hidden" role="status" aria-live="polite">
+        <span class="snap-toast-icon">✨</span>
+        <span class="snap-toast-text">有新版本可以使用</span>
+        <button class="snap-toast-action" id="updateToastApply" type="button">更新</button>
+        <button class="snap-toast-action snap-toast-off" id="updateToastLater" type="button">稍後</button>
+    </div>
+
     <div id="firstTimeTip" class="first-time-tip is-hidden" role="dialog" aria-modal="true">
         <div class="first-time-tip-body">
             <strong>👋 兩段式選點</strong><br>
@@ -388,7 +396,7 @@
 
     <!-- 版本號顯示 -->
     <div class="version-badge">
-        v2.8.0
+        v2.9.0
     </div>
     <script type="module" src="./js/app.js"></script>
 </body>
