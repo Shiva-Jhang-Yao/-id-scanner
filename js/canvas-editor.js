@@ -221,9 +221,20 @@ export function initScannerApp() {
         });
     }
 
+    // 重新載入頁面會遺失的內容（掃描結果只存在記憶體裡）；沒有則回傳空字串
+    function getUnsavedWork() {
+        const items = [];
+        if (state.pdfPages.length) items.push(`已加入的 ${state.pdfPages.length} 頁文件`);
+        if (document.getElementById('resultCard').style.display === 'block' && !resultSaved) {
+            items.push('目前這張還沒保存的結果');
+        }
+        return items.join('和');
+    }
+
     function updatePdfCartVisibility() {
         // 編輯頁滿版時 badge 會擠到裁切按鈕；只在首頁 / 結果頁顯示
         const editorActive = document.getElementById('editorCard').style.display === 'block';
+        document.body.classList.toggle('editor-active', editorActive);
         const shouldShow = state.pdfPages.length > 0 && !editorActive;
         pdfCart.classList.toggle('is-hidden', !shouldShow);
         if (!shouldShow) closePdfBadgeMenu();
@@ -2934,6 +2945,7 @@ export function initScannerApp() {
     return {
         onOpenCvReady,
         onOpenCvError,
-        onOpenCvSlow
+        onOpenCvSlow,
+        getUnsavedWork
     };
 }

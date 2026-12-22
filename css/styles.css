@@ -307,13 +307,23 @@ h2 { margin-top: 0; font-size: 1.2rem; }
     font-size: 0.85rem;
     box-shadow: 0 8px 24px rgba(0,0,0,0.35);
     z-index: 1200;
+    width: max-content; /* left: 50% 會讓可用寬度只剩一半，要依內容撐開 */
     max-width: 90%;
     animation: snap-toast-in 0.25s ease-out;
 }
 .snap-toast.is-hidden { display: none; }
+body.editor-active .update-toast { display: none; }
+.update-toast .snap-toast-action {
+    min-height: 36px;
+    padding: 4px 12px;
+    white-space: nowrap;
+}
 .snap-toast-icon { font-size: 1.1rem; }
 .snap-toast-text { flex: 1 1 auto; }
 .snap-toast-action {
+    flex: 0 0 auto;
+    width: auto; /* 全站 button 預設滿寬，會把文字擠成好幾行 */
+    margin: 0;
     background: var(--color-primary);
     color: #fff;
     border: none;

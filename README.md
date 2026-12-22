@@ -24,7 +24,7 @@
   - 自適應二值化（block size 依短邊動態）
 - **📄 多頁掃描**：右下角浮動 badge 累積多頁，一鍵合併匯出 A4 PDF。
 - **🪪 證件正反面拼版**：正面、反面以實際大小（85.6 × 54 mm）排在同一張 A4，直接列印就是影本。
-- **📱 PWA 體驗**：可加到主畫面、離線可用、獨立 App 圖示、全螢幕 standalone。
+- **📱 PWA 體驗**：可加到主畫面、離線可用、獨立 App 圖示、全螢幕 standalone；有新版本時會跳出提示，按一下就更新。
 
 ---
 
@@ -66,7 +66,7 @@ python serve.py
 2. Settings → Pages → Source 選 `Deploy from a branch` → Branch 選 `main`、資料夾 `/(root)` → Save
 3. 等 1-3 分鐘即可透過 `https://<你的帳號>.github.io/<repo-name>/` 開啟
 
-Service Worker 有版本號機制，你更新程式碼時只要改 `sw.js` 裡的 `CACHE_NAME` 版本，使用者的 PWA 下次啟動就會自動更新。
+Service Worker 有版本號機制，你更新程式碼時只要改 `sw.js` 裡的 `CACHE_NAME` 版本，使用者開啟 App（或隔一小時以上切回 App）時就會在背景下載新版，完成後跳出「有新版本可以使用」；按「更新」立即套用，不按則在所有分頁關閉後套用。
 
 ---
 
@@ -118,7 +118,6 @@ Service Worker 有版本號機制，你更新程式碼時只要改 `sw.js` 裡�
 - [ ] 多頁模式頂端 toggle：拍完自動加入、免每次按「加入多頁」
 - [ ] 文字自動轉正（依水平線角度統計）
 - [ ] 純函式（scoreQuad / pickBorderLines）加單元測試
-- [ ] PWA 更新可用時彈 toast
 
 ---
 

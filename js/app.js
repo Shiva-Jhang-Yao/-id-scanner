@@ -1,12 +1,14 @@
 import { initScannerApp } from './canvas-editor.js';
-import { registerServiceWorker, loadOpenCv } from './ui.js';
+import { registerServiceWorker, showUpdateToast, loadOpenCv } from './ui.js';
 
 const scannerApp = initScannerApp();
 
 // Keeps iOS Safari :active button feedback working without inline handlers.
 document.body.addEventListener('touchstart', () => {}, { passive: true });
 
-registerServiceWorker('./sw.js');
+registerServiceWorker('./sw.js', {
+    onUpdateReady: applyUpdate => showUpdateToast(applyUpdate, scannerApp.getUnsavedWork)
+});
 
 loadOpenCv(new URL('../vendor/opencv-4.8.0.js', import.meta.url).href, {
     onReady: scannerApp.onOpenCvReady,
