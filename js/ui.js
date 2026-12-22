@@ -29,27 +29,25 @@ export function registerServiceWorker(scriptUrl = './sw.js') {
     });
 }
 
-export function watchGlobal(name, onReady, onError, { timeoutMs = 30000, intervalMs = 80 } = {}) {
-    const startedAt = Date.now();
-    let settled = false;
-
-    const timer = setInterval(() => {
-        if (window[name]) {
-            settled = true;
-            clearInterval(timer);
-            onReady();
-            return;
-        }
-
-        if (Date.now() - startedAt > timeoutMs) {
-            settled = true;
-            clearInterval(timer);
-            if (onError) onError(new Error(`${name} 載入逾時`));
-        }
-    }, intervalMs);
-
-    return () => {
-        if (settled) return;
-        clearInterval(timer);
+// 載入 OpenCV.js 並等 WASM 初始化完成。
+// 網路慢只會觸發 onSlow 提示、不會放棄；只有 script 真的載入失敗才算 onError。
+export function loadOpenCv(src, { onReady, onError, onSlow, slowMs = 30000 } = {}) {
+    const slowTimer = setTimeout(() => onSlow?.(), slowMs);
+    const ready = () => {
+        clearTimeout(slowTimer);
+        onReady?.();
     };
+
+    const script = document.createElement('script');
+    script.async = true;
+    script.src = src;
+    script.onload = () => {
+        if (window.cv?.Mat) ready();
+        else window.cv.onRuntimeInitialized = ready;
+    };
+    script.onerror = () => {
+        clearTimeout(slowTimer);
+        onError?.(new Error(`載入失敗：${src}`));
+    };
+    document.head.appendChild(script);
 }

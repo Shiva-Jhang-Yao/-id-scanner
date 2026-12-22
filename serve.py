@@ -30,6 +30,18 @@ ROOT = Path(__file__).resolve().parent
 CERT = ROOT / "cert.pem"
 KEY = ROOT / "key.pem"
 
+# 同一個 Wi-Fi 的人都連得到這台伺服器，所以只提供網站本身需要的檔案；
+# 專案資料夾裡還有憑證私鑰、.git，以及可能含證件照片的資料集。
+PUBLIC_FILES = {
+    "index.html",
+    "manifest.json",
+    "sw.js",
+    "icon.svg",
+    "icon-192.png",
+    "icon-512.png",
+}
+PUBLIC_DIRS = {"css", "js", "vendor"}
+
 
 def get_lan_ips() -> list[str]:
     """回傳所有可能的區網 IP（排除 127.x 與 link-local）。"""
@@ -137,7 +149,25 @@ def ensure_cert() -> None:
 
 
 class NoCacheHandler(http.server.SimpleHTTPRequestHandler):
-    """開發時關掉快取，避免手機端拿到舊檔。"""
+    """只提供公開檔案，並在開發時關掉快取，避免手機端拿到舊檔。"""
+
+    timeout = 60  # 連上後遲遲不送請求的連線，逾時就關閉
+
+    def send_head(self):
+        # translate_path 已處理 %xx 編碼與 ../，這裡檢查的是最後真正會開啟的檔案
+        target = Path(self.translate_path(self.path)).resolve()
+        if target == ROOT:
+            return super().send_head()  # 首頁：回傳 index.html
+        try:
+            parts = target.relative_to(ROOT).parts
+        except ValueError:
+            parts = ()
+        is_public = len(parts) == 1 and parts[0] in PUBLIC_FILES
+        is_public = is_public or (len(parts) > 1 and parts[0] in PUBLIC_DIRS)
+        if not is_public or not target.is_file():
+            self.send_error(404)
+            return None
+        return super().send_head()
 
     def end_headers(self) -> None:
         self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
@@ -147,6 +177,29 @@ class NoCacheHandler(http.server.SimpleHTTPRequestHandler):
 
     def log_message(self, format: str, *args) -> None:  # noqa: A002
         sys.stderr.write("[%s] %s\n" % (self.log_date_time_string(), format % args))
+
+
+class HttpsServer(http.server.ThreadingHTTPServer):
+    """每條連線在自己的執行緒裡做 TLS 交握。
+
+    若直接包住監聽用的 socket，交握會在主執行緒的 accept() 裡進行，
+    只要有一個連線遲遲不完成交握，其他裝置就全部連不上。
+    """
+
+    HANDSHAKE_TIMEOUT = 10
+
+    def __init__(self, address, handler, ctx: ssl.SSLContext) -> None:
+        super().__init__(address, handler)
+        self.ssl_context = ctx
+
+    def process_request_thread(self, request, client_address) -> None:
+        try:
+            request.settimeout(self.HANDSHAKE_TIMEOUT)
+            request = self.ssl_context.wrap_socket(request, server_side=True)
+        except OSError:  # 含逾時，以及手機尚未信任憑證時的 SSLError
+            self.shutdown_request(request)
+            return
+        super().process_request_thread(request, client_address)
 
 
 def main() -> None:
@@ -160,8 +213,7 @@ def main() -> None:
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.load_cert_chain(certfile=str(CERT), keyfile=str(KEY))
 
-    httpd = http.server.ThreadingHTTPServer(("0.0.0.0", port), NoCacheHandler)
-    httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True)
+    httpd = HttpsServer(("0.0.0.0", port), NoCacheHandler, ctx)
 
     ips = get_lan_ips()
     print("=" * 60)

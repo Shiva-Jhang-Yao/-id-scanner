@@ -724,6 +724,20 @@ body.canvas-pointer-active #detectionAlgo {
     grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
     gap: 15px;
 }
+.pdf-move-btn {
+    width: 40px;
+    min-height: 40px;
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: inherit;
+    font-size: 1rem;
+    cursor: pointer;
+}
+.pdf-move-btn:disabled {
+    opacity: 0.25;
+    cursor: default;
+}
 .modal-empty {
     display: none;
     text-align: center;

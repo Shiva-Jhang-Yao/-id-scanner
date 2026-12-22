@@ -30,7 +30,7 @@
 ## 🛠️ 技術棧
 
 - **前端**：純 HTML / CSS / Vanilla JS (ES modules)
-- **影像處理**：OpenCV.js (WASM)
+- **影像處理**：OpenCV.js 4.8.0 (WASM)，與 jsPDF 一起放在 `vendor/`，執行時不連任何第三方網站
 - **效能**：Web Worker + 內建 Mat pool（`(rows, cols, type)` 快取、cap 8），主緒不被影像運算卡死
 - **PWA**：Service Worker 預快取所有資源、離線可用
 - **開發**：Python 3 內建 HTTPS 伺服器（`serve.py`）方便手機透過同 Wi-Fi 熱點測試
@@ -51,6 +51,7 @@ python serve.py
 - 若沒有 `cert.pem` / `key.pem` 會自動用 `cryptography` 套件產一組（也支援 openssl CLI）
 - 啟動後會列出電腦所有區網 IP；手機連到**同一個 Wi-Fi**（例如手機開熱點）即可透過 `https://<內網IP>:8443/` 開啟
 - 首次連線瀏覽器會警告憑證不受信任 → 進階 → 繼續前往
+- 只提供網站本身的檔案（清單在 `serve.py` 的 `PUBLIC_FILES` / `PUBLIC_DIRS`），憑證私鑰、`.git` 與資料集不會外流
 
 `cert.pem` / `key.pem` 已在 `.gitignore` 排除，不會上傳。
 
@@ -78,11 +79,16 @@ Service Worker 有版本號機制，你更新程式碼時只要改 `sw.js` 裡�
 ├─ icon.svg / icon-192.png / icon-512.png
 ├─ css/
 │  └─ styles.css
+├─ vendor/                     # 第三方套件（檔名含版本號，升級時請換檔名並同步更新引用）
+│  ├─ opencv-4.8.0.js          # https://docs.opencv.org/4.8.0/opencv.js (Apache-2.0)
+│  └─ jspdf-2.5.1.umd.min.js   # npm jspdf@2.5.1 (MIT)
 └─ js/
    ├─ app.js                   # 進入點
    ├─ canvas-editor.js         # 主邏輯：偵測 / 手勢 / UI
    ├─ image-loader.js          # 圖片載入 + EXIF 方向處理
    ├─ pdf-export.js            # jsPDF 匯出
+   ├─ preview-filter.js        # 濾鏡預覽備援 (Safari 不支援 ctx.filter)
+   ├─ sharpness.js             # 模糊程度估計
    ├─ state.js / ui.js
    ├─ detection/
    │  └─ opencv.js             # OpenCV 相關 helper
