@@ -4,18 +4,13 @@ let jsPdfLoadPromise = null;
 
 function loadScript(src) {
     return new Promise((resolve, reject) => {
-        const existing = document.querySelector(`script[src="${src}"]`);
-        if (existing) {
-            existing.addEventListener('load', resolve, { once: true });
-            existing.addEventListener('error', reject, { once: true });
-            return;
-        }
-
         const script = document.createElement('script');
         script.src = src;
-        script.defer = true;
         script.onload = resolve;
-        script.onerror = () => reject(new Error(`載入失敗：${src}`));
+        script.onerror = () => {
+            script.remove();
+            reject(new Error(`載入失敗：${src}`));
+        };
         document.head.appendChild(script);
     });
 }
@@ -24,7 +19,10 @@ export async function getJsPdfConstructor() {
     if (window.jspdf?.jsPDF) return window.jspdf.jsPDF;
 
     if (!jsPdfLoadPromise) {
-        jsPdfLoadPromise = loadScript(JSPDF_URL);
+        jsPdfLoadPromise = loadScript(JSPDF_URL).catch(err => {
+            jsPdfLoadPromise = null; // 失敗不記住，下次點按可以重試
+            throw err;
+        });
     }
 
     await jsPdfLoadPromise;

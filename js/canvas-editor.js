@@ -3,6 +3,8 @@ import { waitForPaint, setStatusPanel, hideStatusPanel } from './ui.js';
 import { prepareImageFile } from './image-loader.js';
 import { getJsPdfConstructor, loadImageFromDataUrl } from './pdf-export.js';
 import { disposeCvResources, createDetectionMatFromImage } from './detection/opencv.js';
+import { supportsCanvasFilter, isNeutralFilter, renderFiltered } from './preview-filter.js';
+import { estimateBlurSigma } from './sharpness.js';
 
 export function initScannerApp() {
     // ==========================================
@@ -298,50 +300,35 @@ export function initScannerApp() {
         sampleCtx.drawImage(imageObj, 0, 0, width, height);
 
         const pixels = sampleCtx.getImageData(0, 0, width, height).data;
-        const gray = new Float32Array(width * height);
         let sum = 0;
         let sumSq = 0;
         let veryBright = 0;
         let veryDark = 0;
 
-        for (let i = 0, p = 0; i < pixels.length; i += 4, p++) {
+        for (let i = 0; i < pixels.length; i += 4) {
             const value = pixels[i] * 0.299 + pixels[i + 1] * 0.587 + pixels[i + 2] * 0.114;
-            gray[p] = value;
             sum += value;
             sumSq += value * value;
             if (value > 245) veryBright++;
             if (value < 10) veryDark++;
         }
 
-        const total = gray.length;
+        const total = width * height;
         const mean = sum / total;
         const stdDev = Math.sqrt(Math.max(0, sumSq / total - mean * mean));
         const brightRatio = veryBright / total;
         const darkRatio = veryDark / total;
 
-        let lapSum = 0;
-        let lapSumSq = 0;
-        let lapCount = 0;
-        for (let y = 1; y < height - 1; y++) {
-            for (let x = 1; x < width - 1; x++) {
-                const idx = y * width + x;
-                const lap = -4 * gray[idx] + gray[idx - 1] + gray[idx + 1] + gray[idx - width] + gray[idx + width];
-                lapSum += lap;
-                lapSumSq += lap * lap;
-                lapCount++;
-            }
-        }
-
-        const blurScore = lapCount > 0 ? (lapSumSq / lapCount) - (lapSum / lapCount) ** 2 : 0;
+        const blurSigma = estimateBlurSigma(imageObj, imageObj.width, imageObj.height);
         const minSide = Math.min(imageObj.width, imageObj.height);
         const maxSide = Math.max(imageObj.width, imageObj.height);
 
         if (maxSide < 1200 || minSide < 700) {
             issues.push(`解析度偏低 (${formatDimensions(imageObj.width, imageObj.height)})，細字或 A4 文件可能不清楚。`);
         }
-        if (blurScore < 15) {
+        if (blurSigma !== null && blurSigma >= 3) {
             issues.push('照片明顯偏糊，建議重拍並保持手機穩定。');
-        } else if (blurScore < 35) {
+        } else if (blurSigma !== null && blurSigma >= 2) {
             issues.push('照片銳利度偏低，若文字很小，建議放大對焦後重拍。');
         }
         if (brightRatio > 0.45 && mean > 210) {
@@ -455,6 +442,7 @@ export function initScannerApp() {
         } else {
             historyIndex++;
         }
+        hideSnapToast(); // 角點又變動了，先前的「還原」已不適用
         updateUndoRedoUI();
         updateQualityCheckNotice();
     }
@@ -470,6 +458,7 @@ export function initScannerApp() {
             points = JSON.parse(JSON.stringify(pointsHistory[historyIndex]));
             armedDragIdx = -1;
             armedDragEdgeIdx = -1;
+            hideSnapToast();
             drawCanvas(); updateUndoRedoUI(); updateQualityCheckNotice();
         }
     });
@@ -479,6 +468,7 @@ export function initScannerApp() {
             points = JSON.parse(JSON.stringify(pointsHistory[historyIndex]));
             armedDragIdx = -1;
             armedDragEdgeIdx = -1;
+            hideSnapToast();
             drawCanvas(); updateUndoRedoUI(); updateQualityCheckNotice();
         }
     });
@@ -509,6 +499,7 @@ export function initScannerApp() {
     let initialPinchDistance = null;
     let initialTransform = null;
     let initialPinchCenter = null;
+    let initialCanvasOrigin = { x: 0, y: 0 };
     let lastPanPoint = null;
 
     function updateCanvasTransform() {
@@ -734,24 +725,27 @@ export function initScannerApp() {
     const snapToastUndo = document.getElementById('snapToastUndo');
     const snapToastDisable = document.getElementById('snapToastDisable');
     let snapToastTimer = null;
+    let pointsBeforeSnap = null; // 放開手指當下、尚未吸附的角點，供「還原」使用
     function hideSnapToast() {
         snapToastEl?.classList.add('is-hidden');
+        pointsBeforeSnap = null;
         if (snapToastTimer) { clearTimeout(snapToastTimer); snapToastTimer = null; }
     }
-    function showSnapToast(_jumpDist) {
+    function showSnapToast(beforeSnap) {
         if (!snapToastEl) return;
+        pointsBeforeSnap = beforeSnap;
         snapToastEl.classList.remove('is-hidden');
         if (snapToastTimer) clearTimeout(snapToastTimer);
         snapToastTimer = setTimeout(hideSnapToast, 3500);
     }
+    // 只取消吸附、保留使用者的拖曳；要連拖曳一起取消可再按「上一步」
     snapToastUndo?.addEventListener('click', () => {
-        if (historyIndex > 0) {
-            historyIndex--;
-            points = JSON.parse(JSON.stringify(pointsHistory[historyIndex]));
+        if (pointsBeforeSnap) {
+            points = pointsBeforeSnap;
+            pointsHistory[historyIndex] = JSON.parse(JSON.stringify(points));
             armedDragIdx = -1;
             armedDragEdgeIdx = -1;
             drawCanvas();
-            updateUndoRedoUI();
             updateQualityCheckNotice();
         }
         hideSnapToast();
@@ -803,6 +797,7 @@ export function initScannerApp() {
 
         canvas.width = imageObj.width;
         canvas.height = imageObj.height;
+        softwarePreview.key = null; // 換了圖片，舊的預覽快取作廢
         uploadCard.style.display = 'none'; // 隱藏首頁區塊，節省空間
         editorCard.style.display = 'block';
         showFirstTimeTutorialIfNeeded();
@@ -1533,6 +1528,22 @@ export function initScannerApp() {
         return detectByCannyHough();
     }
 
+    // 軟體濾鏡的整張預覽：先縮小再運算並快取，拖曳角點時不必每一幀重算
+    const PREVIEW_MAX_DIM = 1200;
+    const magnifierCanvas = document.createElement('canvas');
+    const softwarePreview = { canvas: document.createElement('canvas'), key: null };
+    function getSoftwarePreview(params) {
+        const key = JSON.stringify(params);
+        if (softwarePreview.key !== key) {
+            const { width, height } = imageObj;
+            const scale = Math.min(1, PREVIEW_MAX_DIM / Math.max(width, height));
+            renderFiltered(softwarePreview.canvas, imageObj, { sx: 0, sy: 0, sw: width, sh: height },
+                width * scale, height * scale, params);
+            softwarePreview.key = key;
+        }
+        return softwarePreview.canvas;
+    }
+
     // 繪製 Canvas
     function drawCanvas() {
         ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -1553,9 +1564,17 @@ export function initScannerApp() {
         let extraFilter = isBinarize ? ' contrast(500%)' : ''; // 透過極高對比度來模擬二值化的視覺預覽效果
         if (denoise > 0) extraFilter += ` blur(${denoise / 100}px)`; // 透過動態輕微模糊來模擬降噪的視覺預覽效果
 
-        ctx.filter = `brightness(${b}%) contrast(${c}%) saturate(${s}%)${extraFilter}`;
-        ctx.drawImage(imageObj, 0, 0);
-        ctx.filter = 'none'; // 繪製完圖片後關閉濾鏡，以免影響紅點與綠線的顏色
+        const cssFilter = `brightness(${b}%) contrast(${c}%) saturate(${s}%)${extraFilter}`;
+        const filterParams = { brightness: b / 100, contrast: c / 100, saturate: s / 100, binarize: isBinarize };
+        // 不支援 ctx.filter 的瀏覽器 (Safari) 改用像素運算；降噪的預覽差異極小，備援時略過
+        const useSoftwareFilter = !supportsCanvasFilter && !isNeutralFilter(filterParams);
+        if (useSoftwareFilter) {
+            ctx.drawImage(getSoftwarePreview(filterParams), 0, 0, canvas.width, canvas.height);
+        } else {
+            ctx.filter = cssFilter;
+            ctx.drawImage(imageObj, 0, 0);
+            ctx.filter = 'none'; // 繪製完圖片後關閉濾鏡，以免影響紅點與綠線的顏色
+        }
 
         // --- 繪製九宮格輔助線 ---
         ctx.save();
@@ -1714,9 +1733,19 @@ export function initScannerApp() {
             ctx.scale(zoomFactor, zoomFactor);
 
             // 放大鏡內的圖片也套用相同的即時濾鏡
-            ctx.filter = `brightness(${b}%) contrast(${c}%) saturate(${s}%)${extraFilter}`;
-            ctx.drawImage(imageObj, -pt.x, -pt.y);
-            ctx.filter = 'none';
+            if (useSoftwareFilter) {
+                // 只處理放大鏡看得到的範圍，維持原始解析度方便對準
+                const size = Math.ceil(magDispSize / zoomFactor);
+                const region = { sx: pt.x - size / 2, sy: pt.y - size / 2, sw: size, sh: size };
+                ctx.drawImage(
+                    renderFiltered(magnifierCanvas, imageObj, region, size, size, filterParams),
+                    -size / 2, -size / 2, size, size
+                );
+            } else {
+                ctx.filter = cssFilter;
+                ctx.drawImage(imageObj, -pt.x, -pt.y);
+                ctx.filter = 'none';
+            }
 
             ctx.restore(); // 恢復比例與原點，但保留圓形 clip 狀態
 
@@ -1752,6 +1781,21 @@ export function initScannerApp() {
         }
     }
 
+    // 一起平移指定的角點，但不讓任何一點超出圖片；回傳實際移動量
+    function movePointsBy(indices, dx, dy) {
+        const xs = indices.map(i => points[i].x);
+        const ys = indices.map(i => points[i].y);
+        const moved = {
+            dx: clampNumber(dx, -Math.min(...xs), imageObj.width - Math.max(...xs)),
+            dy: clampNumber(dy, -Math.min(...ys), imageObj.height - Math.max(...ys))
+        };
+        indices.forEach(i => {
+            points[i].x += moved.dx;
+            points[i].y += moved.dy;
+        });
+        return moved;
+    }
+
     // 處理手機觸控拖拉邏輯
     function getPointerPos(e) {
         const rect = canvas.getBoundingClientRect();
@@ -1766,8 +1810,9 @@ export function initScannerApp() {
 
     // 呼叫 OpenCV.js 執行本機端局部邊緣吸附
     // 新版：於角點鄰域跑 Canny + HoughLinesP 找兩條主線的交點，再用 cornerSubPix 做次像素精修
+    // 回傳 true 代表角點被拉動得比較遠，需要提示使用者
     function snapPoint(idx) {
-        if (!cvReady || !document.getElementById('autoSnap').checked) return;
+        if (!cvReady || !document.getElementById('autoSnap').checked) return false;
         const pt = points[idx];
 
         // 根據拉桿決定吸附力道
@@ -1803,7 +1848,7 @@ export function initScannerApp() {
             lines = new cv.Mat();
             const minLen = Math.max(8, cropR * 0.3);
             cv.HoughLinesP(edged, lines, 1, Math.PI / 180, 25, minLen, 10);
-            if (lines.rows < 2) return;
+            if (lines.rows < 2) return false;
 
             // 收集所有線段
             const segs = [];
@@ -1820,12 +1865,12 @@ export function initScannerApp() {
             // 分成水平群與垂直群，取各群中最長線段
             const hs = segs.filter(s => Math.abs(s.theta) < Math.PI / 4).sort((a, b) => b.len - a.len);
             const vs = segs.filter(s => Math.abs(s.theta) >= Math.PI / 4).sort((a, b) => b.len - a.len);
-            if (!hs.length || !vs.length) return;
+            if (!hs.length || !vs.length) return false;
 
             const inter = intersectLines(hs[0], vs[0]);
-            if (!inter) return;
+            if (!inter) return false;
             // 限制交點必須在 crop 範圍內，避免亂跳
-            if (inter.x < 0 || inter.y < 0 || inter.x >= cropR * 2 || inter.y >= cropR * 2) return;
+            if (inter.x < 0 || inter.y < 0 || inter.x >= cropR * 2 || inter.y >= cropR * 2) return false;
 
             // cornerSubPix 次像素精修
             let cornersMat = null;
@@ -1848,17 +1893,14 @@ export function initScannerApp() {
             const dx = inter.x - cx;
             const dy = inter.y - cy;
             const jumpDist = Math.hypot(dx, dy);
-            if (jumpDist > maxJump) return;
+            if (jumpDist > maxJump) return false;
             points[idx].x = clampNumber(pt.x + dx, 0, imageObj.width);
             points[idx].y = clampNumber(pt.y + dy, 0, imageObj.height);
             drawCanvas();
-            // 若吸附把角點拉得比較遠 (> 20% cropR)，跳出小 toast 讓使用者知道
-            const strongPullThreshold = cropR * 0.25;
-            if (jumpDist > strongPullThreshold) {
-                showSnapToast(jumpDist);
-            }
+            return jumpDist > cropR * 0.25;
         } catch (e) {
             console.warn("自動吸附失敗", e);
+            return false;
         } finally {
             disposeCvResources(src, gray, blur, edged, lines);
         }
@@ -1892,6 +1934,9 @@ export function initScannerApp() {
             initialPinchDistance = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
             initialPinchCenter = { x: (pts[0].x + pts[1].x)/2, y: (pts[0].y + pts[1].y)/2 };
             initialTransform = { ...transform };
+            // 畫布未位移時的左上角：transform 是相對於它計算，手勢座標則是相對於視窗
+            const rect = canvas.getBoundingClientRect();
+            initialCanvasOrigin = { x: rect.left - transform.x, y: rect.top - transform.y };
             drawCanvas(); // 取消選取狀態
             return;
         }
@@ -1964,8 +2009,9 @@ export function initScannerApp() {
             newScale = Math.max(0.5, Math.min(newScale, 10)); // 限制縮放比例 0.5x ~ 10x
 
             const scaleRatio = newScale / initialTransform.scale;
-            const newX = currentCenter.x - (initialPinchCenter.x - initialTransform.x) * scaleRatio;
-            const newY = currentCenter.y - (initialPinchCenter.y - initialTransform.y) * scaleRatio;
+            const { x: ox, y: oy } = initialCanvasOrigin;
+            const newX = currentCenter.x - ox - (initialPinchCenter.x - ox - initialTransform.x) * scaleRatio;
+            const newY = currentCenter.y - oy - (initialPinchCenter.y - oy - initialTransform.y) * scaleRatio;
 
             transform = { scale: newScale, x: newX, y: newY };
             updateCanvasTransform();
@@ -1975,18 +2021,22 @@ export function initScannerApp() {
         if (activePointers.size === 1) {
             // --- 單指模式：拖曳角點、邊緣或平移畫布 ---
             if (draggingIdx !== -1) {
-                points[draggingIdx] = getPointerPos(e);
+                const pos = getPointerPos(e);
+                points[draggingIdx] = {
+                    x: clampNumber(pos.x, 0, imageObj.width),
+                    y: clampNumber(pos.y, 0, imageObj.height)
+                };
                 isDragging = true;
                 drawCanvas();
             } else if (draggingEdgeIdx !== -1) {
                 const pos = getPointerPos(e);
-                const dx = pos.x - lastEdgeDragPoint.x;
-                const dy = pos.y - lastEdgeDragPoint.y;
-                points[draggingEdgeIdx].x += dx;
-                points[draggingEdgeIdx].y += dy;
-                points[(draggingEdgeIdx + 1) % 4].x += dx;
-                points[(draggingEdgeIdx + 1) % 4].y += dy;
-                lastEdgeDragPoint = { x: pos.x, y: pos.y };
+                const moved = movePointsBy(
+                    [draggingEdgeIdx, (draggingEdgeIdx + 1) % 4],
+                    pos.x - lastEdgeDragPoint.x,
+                    pos.y - lastEdgeDragPoint.y
+                );
+                // 只前進實際移動的量：碰到圖片邊界後往回拖，邊才會跟手指對齊
+                lastEdgeDragPoint = { x: lastEdgeDragPoint.x + moved.dx, y: lastEdgeDragPoint.y + moved.dy };
                 isDragging = true;
                 drawCanvas();
             } else if (lastPanPoint) {
@@ -2014,17 +2064,16 @@ export function initScannerApp() {
             if (isDragging) { // 檢查是否有發生拖曳
                 allowDeferredAutoDetect = false;
                 pendingOpenCvAutoDetect = false;
-                if (draggingIdx !== -1) {
-                    // 吸附被拖曳的單一角點
-                    snapPoint(draggingIdx);
-                } else if (draggingEdgeIdx !== -1) {
-                    // 當邊緣被拖曳時，自動吸附其相連的兩個角點
-                    snapPoint(draggingEdgeIdx);
-                    snapPoint((draggingEdgeIdx + 1) % 4);
-                }
+                const beforeSnap = JSON.parse(JSON.stringify(points));
+                // 拖曳角點就吸附該點；拖曳邊則吸附其相連的兩個角點
+                const snapTargets = draggingIdx !== -1
+                    ? [draggingIdx]
+                    : [draggingEdgeIdx, (draggingEdgeIdx + 1) % 4];
+                const pulledFar = snapTargets.map(snapPoint).some(Boolean);
                 pointsDirty = true;
                 hideAlgoChip();
                 savePointsState(); // 每次拖曳完成後，儲存狀態供復原
+                if (pulledFar) showSnapToast(beforeSnap);
             }
             draggingIdx = -1;
             draggingEdgeIdx = -1;
@@ -2045,30 +2094,22 @@ export function initScannerApp() {
     canvas.addEventListener('pointercancel', pointerUpHandler);
     canvas.addEventListener('pointerout', pointerUpHandler);
 
-    // 方向鍵微調邏輯
+    // 方向鍵微調邏輯；回傳角點是否真的有移動（歷史紀錄由呼叫端在放開按鍵時儲存）
     const nudgePoint = (dx, dy) => {
         const step = parseInt(document.getElementById('nudgeStep').value, 10);
-        if (selectedIdx !== -1) {
-            allowDeferredAutoDetect = false;
-            pendingOpenCvAutoDetect = false;
-            points[selectedIdx].x += dx * step;
-            points[selectedIdx].y += dy * step;
-            drawCanvas();
-            pointsDirty = true;
-            hideAlgoChip();
-            savePointsState(); // 每次方向鍵微調後儲存
-        } else if (selectedEdgeIdx !== -1) {
-            allowDeferredAutoDetect = false;
-            pendingOpenCvAutoDetect = false;
-            points[selectedEdgeIdx].x += dx * step;
-            points[selectedEdgeIdx].y += dy * step;
-            points[(selectedEdgeIdx + 1) % 4].x += dx * step;
-            points[(selectedEdgeIdx + 1) % 4].y += dy * step;
-            drawCanvas();
-            pointsDirty = true;
-            hideAlgoChip();
-            savePointsState(); // 每次方向鍵微調後儲存
-        }
+        const targets = selectedIdx !== -1 ? [selectedIdx]
+            : selectedEdgeIdx !== -1 ? [selectedEdgeIdx, (selectedEdgeIdx + 1) % 4]
+            : [];
+        if (!targets.length) return false;
+
+        allowDeferredAutoDetect = false;
+        pendingOpenCvAutoDetect = false;
+        const moved = movePointsBy(targets, dx * step, dy * step);
+        if (!moved.dx && !moved.dy) return false;
+        drawCanvas();
+        pointsDirty = true;
+        hideAlgoChip();
+        return true;
     };
     // 支援「按住連發」的方向鍵：pointerdown 立即動一次，400ms 後開始每 60ms 加速一次，並附上輕震動回饋
     function bindNudgeButton(id, dx, dy) {
@@ -2077,10 +2118,13 @@ export function initScannerApp() {
         let holdTimer = null;
         let repeatTimer = null;
         const vibrate = () => { try { navigator.vibrate?.(12); } catch (_) {} };
-        const fire = () => { nudgePoint(dx, dy); vibrate(); };
+        let moved = false;
+        const fire = () => { if (nudgePoint(dx, dy)) { moved = true; vibrate(); } };
         const stop = () => {
             if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; }
             if (repeatTimer) { clearInterval(repeatTimer); repeatTimer = null; }
+            // 一次按壓（含長按連發）只算一步，避免長按把復原紀錄洗掉
+            if (moved) { moved = false; savePointsState(); }
         };
         btn.addEventListener('pointerdown', (e) => {
             e.preventDefault();
@@ -2562,6 +2606,7 @@ export function initScannerApp() {
                     title: '證件掃描',
                     files: [file]
                 });
+                resultSaved = true; // 使用者取消時 share() 會 reject，不會走到這裡
             } else {
                 alert('您的裝置或瀏覽器不支援直接分享圖片檔案，請先使用下載按鈕。');
             }
@@ -2635,6 +2680,22 @@ export function initScannerApp() {
         }
     });
 
+    // 頁面排序按鈕：HTML5 拖放在觸控裝置上不可靠，手機改用按鈕調整順序
+    function createMoveButton(symbol, label, from, to) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'pdf-move-btn';
+        btn.textContent = symbol;
+        btn.setAttribute('aria-label', `第 ${from + 1} 頁${label}`);
+        btn.disabled = to < 0 || to >= state.pdfPages.length;
+        btn.addEventListener('click', () => {
+            const [page] = state.pdfPages.splice(from, 1);
+            state.pdfPages.splice(to, 0, page);
+            renderPdfPreview();
+        });
+        return btn;
+    }
+
     // 處理多頁文件預覽與刪除邏輯
     function renderPdfPreview() {
         pdfPreviewGallery.innerHTML = '';
@@ -2658,9 +2719,16 @@ export function initScannerApp() {
                 img.style.display = 'block';
 
                 const pageNum = document.createElement('div');
-                pageNum.textContent = `第 ${index + 1} 頁`;
-                pageNum.style.textAlign = 'center';
-                pageNum.style.padding = '5px 0';
+                pageNum.style.display = 'flex';
+                pageNum.style.alignItems = 'center';
+                pageNum.style.justifyContent = 'space-between';
+                const pageLabel = document.createElement('span');
+                pageLabel.textContent = `第 ${index + 1} 頁`;
+                pageNum.append(
+                    createMoveButton('◀', '往前移', index, index - 1),
+                    pageLabel,
+                    createMoveButton('▶', '往後移', index, index + 1)
+                );
                 pageNum.style.backgroundColor = 'var(--hint-bg)';
                 pageNum.style.fontSize = '0.85rem';
                 pageNum.style.fontWeight = 'bold';
