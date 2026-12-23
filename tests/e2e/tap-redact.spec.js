@@ -2,8 +2,8 @@ import { test, expect } from '@playwright/test';
 import { applyMarkup, dragOnMarkup, openApp, readRegion, resultSrc, scan, tapOnMarkup } from './helpers.js';
 
 // 用已知位置的文字檢查：每一段都要被單獨找到，而且完整蓋住
-function findInDrawing(page, { rotated = false, dark = false, table = false }) {
-    return page.evaluate(async ({ rotated, dark, table }) => {
+function findInDrawing(page, { rotated = false, dark = false, table = false, specks = 0 }) {
+    return page.evaluate(async ({ rotated, dark, table, specks }) => {
         const [W, H] = [1000, 631];
         const card = Object.assign(document.createElement('canvas'), { width: W, height: H });
         const ctx = card.getContext('2d');
@@ -14,12 +14,24 @@ function findInDrawing(page, { rotated = false, dark = false, table = false }) {
         for (let y = 110; table && y < H; y += 120) ctx.strokeRect(40, y, 900, 120);
         ctx.fillStyle = dark ? '#f1faee' : '#222';
         const texts = [['NAME', 60, 180, 30], ['TEST PERSON', 300, 182, 44], ['NUMBER', 60, 300, 30], ['A123456789', 300, 302, 44], ['0912-345-678', 300, 422, 36]];
+        if (specks) texts.push(['TITLE', 60, 90, 80]); // 髒點不能讓大字被當成圖案
         const expected = texts.map(([text, x, y, size]) => {
             ctx.font = `${size}px sans-serif`;
             ctx.fillText(text, x, y);
             const m = ctx.measureText(text);
             return { x: x - m.actualBoundingBoxLeft, y: y - m.actualBoundingBoxAscent, w: m.actualBoundingBoxLeft + m.actualBoundingBoxRight, h: m.actualBoundingBoxAscent + m.actualBoundingBoxDescent, text };
         });
+        // 紙上的小髒點；避開文字附近，才能比對範圍
+        let seed = 7;
+        const random = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+        const placed = [];
+        while (placed.length < specks) {
+            const x = random() * W, y = random() * H, size = 2 + random() * 2;
+            if (expected.some(b => x > b.x - 60 && x < b.x + b.w + 60 && y > b.y - 15 && y < b.y + b.h + 15)) continue;
+            if (placed.some(p => Math.hypot(p.x - x, p.y - y) < 12)) continue; // 疊在一起就不是小點了
+            ctx.fillRect(x, y, size, size);
+            placed.push({ x, y });
+        }
         let canvas = card, boxes = expected;
         if (rotated) {
             canvas = Object.assign(document.createElement('canvas'), { width: H, height: W });
@@ -38,12 +50,12 @@ function findInDrawing(page, { rotated = false, dark = false, table = false }) {
             && r.x + r.w >= b.x + b.w - 1 && r.y + r.h >= b.y + b.h - 1
             && r.w * r.h < b.w * b.h * 2.5)).map(b => b.text);
         return { missing, count: regions.length, expected: boxes.length };
-    }, { rotated, dark, table });
+    }, { rotated, dark, table, specks });
 }
 
 test.beforeEach(({ page }) => openApp(page));
 
-for (const [name, options] of [['一般', {}], ['深色底', { dark: true }], ['表格', { table: true }], ['轉了 90 度', { rotated: true }]]) {
+for (const [name, options] of [['一般', {}], ['深色底', { dark: true }], ['表格', { table: true }], ['轉了 90 度', { rotated: true }], ['紙上有很多小髒點', { specks: 200 }]]) {
     test(`找文字：${name}`, async ({ page }) => {
         const { missing, count, expected } = await findInDrawing(page, options);
         expect(missing).toEqual([]);
