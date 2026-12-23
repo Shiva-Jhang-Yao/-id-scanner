@@ -131,16 +131,16 @@
                 </div>
             </div>
         </div>
-        <div id="imageAnalysisStatus" class="task-status" role="status" aria-live="polite" aria-hidden="true">
-            <div class="spinner"></div>
-            <div class="task-status-copy">
-                <strong id="imageAnalysisTitle" class="task-status-title">正在分析圖片</strong>
-                <span id="imageAnalysisMessage" class="task-status-message">正在自動抓取文件邊界。</span>
-                <div class="task-progress"></div>
-            </div>
-        </div>
         <div class="canvas-container">
             <canvas id="canvas"></canvas>
+            <div id="imageAnalysisStatus" class="task-status" role="status" aria-live="polite" aria-hidden="true">
+                <div class="spinner"></div>
+                <div class="task-status-copy">
+                    <strong id="imageAnalysisTitle" class="task-status-title">正在分析圖片</strong>
+                    <span id="imageAnalysisMessage" class="task-status-message">正在自動抓取文件邊界。</span>
+                    <div class="task-progress"></div>
+                </div>
+            </div>
         </div>
         <div class="hint-text">
             <span class="hint-step">1. 點角/邊 → 選取</span>
@@ -259,6 +259,35 @@
                 </svg>
                 <span>下載 PDF</span>
             </button>
+            <button id="shareBtn" class="result-action button-info is-hidden icon-text-btn">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="18" cy="5" r="3"/>
+                    <circle cx="6" cy="12" r="3"/>
+                    <circle cx="18" cy="19" r="3"/>
+                    <line x1="8.6" y1="10.5" x2="15.4" y2="6.5"/>
+                    <line x1="8.6" y1="13.5" x2="15.4" y2="17.5"/>
+                </svg>
+                <span>分享 JPG</span>
+            </button>
+            <button id="sharePdfBtn" class="result-action button-info is-hidden icon-text-btn">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="18" cy="5" r="3"/>
+                    <circle cx="6" cy="12" r="3"/>
+                    <circle cx="18" cy="19" r="3"/>
+                    <line x1="8.6" y1="10.5" x2="15.4" y2="6.5"/>
+                    <line x1="8.6" y1="13.5" x2="15.4" y2="17.5"/>
+                </svg>
+                <span>分享 PDF</span>
+            </button>
+            <button id="addToPdfBtn" class="result-action result-action-wide button-info icon-text-btn">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/>
+                    <polyline points="14 3 14 8 19 8"/>
+                    <line x1="12" y1="12" x2="12" y2="18"/>
+                    <line x1="9" y1="15" x2="15" y2="15"/>
+                </svg>
+                <span>加入多頁／證件拼版</span>
+            </button>
             <button id="reeditBtn" class="result-action button-muted icon-text-btn">
                 <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <path d="M9 14 4 9l5-5"/>
@@ -274,30 +303,6 @@
                 </svg>
             </button>
         </div>
-        <details class="result-more" id="resultMoreWrap">
-            <summary>⋯ 更多動作</summary>
-            <div class="result-more-body">
-                <button id="addToPdfBtn" class="result-action-small button-info icon-text-btn">
-                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/>
-                        <polyline points="14 3 14 8 19 8"/>
-                        <line x1="12" y1="12" x2="12" y2="18"/>
-                        <line x1="9" y1="15" x2="15" y2="15"/>
-                    </svg>
-                    <span>加入多頁</span>
-                </button>
-                <button id="shareBtn" class="result-action-small button-primary is-hidden icon-text-btn">
-                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <circle cx="18" cy="5" r="3"/>
-                        <circle cx="6" cy="12" r="3"/>
-                        <circle cx="18" cy="19" r="3"/>
-                        <line x1="8.6" y1="10.5" x2="15.4" y2="6.5"/>
-                        <line x1="8.6" y1="13.5" x2="15.4" y2="17.5"/>
-                    </svg>
-                    <span>分享</span>
-                </button>
-            </div>
-        </details>
     </div>
 
     <!-- 懸浮控制面板 -->
@@ -305,7 +310,7 @@
         <div class="filter-header">
             <div>
                 <h2 class="filter-title">🎨 調整影像</h2>
-                <div class="filter-note">💡 銳化效果於裁切後生效</div>
+                <div class="filter-note">💡 銳化、圓角補白於裁切後生效</div>
             </div>
             <div class="filter-actions">
                 <button id="resetFiltersBtn" class="button-panel">🔄 重置</button>
@@ -326,6 +331,14 @@
             </label>
             <label class="filter-toggle" title="Gray-world 白平衡，讓紙張回到中性白">
                 <input type="checkbox" id="chkWhiteBalance"> 🎨 自動白平衡
+            </label>
+        </div>
+        <div class="filter-toggle-row">
+            <label class="filter-toggle" title="圓角證件裁切後，把四角露出的桌面塗成白色">
+                <input type="checkbox" id="chkRoundCorners" checked> 🃏 圓角補白
+            </label>
+            <label class="filter-toggle" title="換下一張照片時保留目前的濾鏡，不勾選則自動重置">
+                <input type="checkbox" id="chkKeepFilters"> 🔁 下一張沿用
             </label>
         </div>
         <div class="slider-group">
@@ -356,7 +369,7 @@
 
         <div class="snap-panel">
             <label class="snap-toggle">
-                <input type="checkbox" id="autoSnap" checked class="snap-checkbox"> 🧲 邊緣自動吸附
+                <input type="checkbox" id="autoSnap" checked> 🧲 邊緣自動吸附
             </label>
             <div id="snapStrengthContainer">
                 <span class="snap-strength-label">力道:<span id="snapStrengthValue">弱</span></span>
@@ -382,10 +395,12 @@
             <div id="pdfPreviewActions" class="modal-actions is-hidden">
                 <div class="modal-action">
                     <button id="btnPreviewExportPdf" class="button-panel button-primary">📥 匯出 PDF</button>
+                    <button id="btnSharePdfPages" class="button-panel is-hidden">📤 分享 PDF</button>
                     <span class="modal-action-note">每頁一張 A4</span>
                 </div>
                 <div class="modal-action">
                     <button id="btnPreviewCardSheet" class="button-panel button-info">🪪 證件拼版 A4</button>
+                    <button id="btnShareCardSheet" class="button-panel is-hidden">📤 分享拼版</button>
                     <span class="modal-action-note">每 2 頁一張 A4：上正面、下反面，實際大小</span>
                 </div>
             </div>
@@ -397,7 +412,7 @@
 
     <!-- 版本號顯示 -->
     <div class="version-badge">
-        v2.9.2
+        v2.10.0
     </div>
     <script type="module" src="./js/app.js"></script>
 </body>

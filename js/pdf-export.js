@@ -65,6 +65,18 @@ export function fitImageToA4(img, {
     };
 }
 
+// 每張影像各佔一頁 A4，回傳 jsPDF 文件
+export async function createA4Pdf(images) {
+    const jsPDF = await getJsPdfConstructor();
+    const pdf = new jsPDF({ orientation: 'p', unit: 'mm', format: 'a4' });
+    images.forEach((img, i) => {
+        if (i > 0) pdf.addPage(); // 第一頁不需要 addPage
+        const box = fitImageToA4(img);
+        pdf.addImage(img, 'JPEG', box.x, box.y, box.width, box.height);
+    });
+    return pdf;
+}
+
 // ---------- 證件正反面拼版 ----------
 
 const A4 = { width: 210, height: 297 };

@@ -1,12 +1,14 @@
 import { createAppState } from './state.js';
 import { waitForPaint, setStatusPanel, hideStatusPanel } from './ui.js';
 import { prepareImageFile } from './image-loader.js';
-import { getJsPdfConstructor, loadImageFromDataUrl, isCardShaped, createCardSheetPdf } from './pdf-export.js';
+import { getJsPdfConstructor, loadImageFromDataUrl, isCardShaped, createA4Pdf, createCardSheetPdf } from './pdf-export.js';
 import { detectAspectRatio } from './aspect-ratio.js';
 import { disposeCvResources } from './detection/opencv.js';
 import { detectDocument, snapCorner } from './detection/document-detector.js';
 import { supportsCanvasFilter, isNeutralFilter, renderFiltered } from './preview-filter.js';
+import { renderTonePreview } from './tone-preview.js';
 import { estimateBlurSigma } from './sharpness.js';
+import { createBackNavigation } from './navigation.js';
 
 export function initScannerApp() {
     // ==========================================
@@ -35,6 +37,7 @@ export function initScannerApp() {
     const addToPdfBtn = document.getElementById('addToPdfBtn');
     const downloadPdfBtn = document.getElementById('downloadPdfBtn');
     const shareBtn = document.getElementById('shareBtn');
+    const sharePdfBtn = document.getElementById('sharePdfBtn');
     const reeditBtn = document.getElementById('reeditBtn');
     const btnRotate = document.getElementById('btnRotate');
     const floatingControls = document.getElementById('floatingControls');
@@ -46,7 +49,6 @@ export function initScannerApp() {
     const btnClearPdfCart = document.getElementById('btnClearPdfCart');
     const btnGenerateMultiPdf = document.getElementById('btnGenerateMultiPdf');
     const btnPreviewPdfCart = document.getElementById('btnPreviewPdfCart');
-    const cardSheetButtons = [document.getElementById('btnCardSheet'), document.getElementById('btnPreviewCardSheet')];
     const pdfPreviewActions = document.getElementById('pdfPreviewActions');
     const pdfPreviewModal = document.getElementById('pdfPreviewModal');
     const btnClosePreview = document.getElementById('btnClosePreview');
@@ -261,10 +263,100 @@ export function initScannerApp() {
         if (!shouldShow) closePdfBadgeMenu();
     }
 
-    // 檢查瀏覽器是否支援 Web Share API，若支援則顯示分享按鈕
-    if (navigator.share) {
-        shareBtn.classList.remove('is-hidden');
+    // ---------- 畫面切換 ----------
+    function currentView() {
+        const visible = id => document.getElementById(id).style.display === 'block';
+        return visible('resultCard') ? 'result' : visible('editorCard') ? 'editor' : 'home';
     }
+
+    // view: 'home' | 'editor' | 'result'
+    function showView(view) {
+        uploadCard.style.display = view === 'home' ? 'block' : 'none';
+        editorCard.style.display = view === 'editor' ? 'block' : 'none';
+        document.getElementById('resultCard').style.display = view === 'result' ? 'block' : 'none';
+        if (view !== 'editor') setFilterPanelOpen(false);
+        setResultZoomed(false);
+        setPreviewOpen(false);
+        updatePdfCartVisibility();
+        syncBackNavigation();
+    }
+
+    function setFilterPanelOpen(open) {
+        floatingControls.classList.toggle('visible', open);
+        document.body.classList.toggle('controls-visible', open);
+        updateFilterHint();
+        syncBackNavigation();
+    }
+
+    function setPreviewOpen(open) {
+        if (open) renderPdfPreview();
+        pdfPreviewModal.style.display = open ? 'block' : 'none';
+        document.body.style.overflow = open ? 'hidden' : ''; // 防止預覽時背景網頁跟著滾動
+        syncBackNavigation();
+    }
+
+    function setResultZoomed(zoomed) {
+        document.getElementById('resultImage').classList.toggle('is-zoomed', zoomed);
+        syncBackNavigation();
+    }
+
+    // 關閉最上層的面板；沒有打開的面板時回傳 false
+    function closeTopPanel() {
+        if (pdfPreviewModal.style.display === 'block') setPreviewOpen(false);
+        else if (document.getElementById('resultImage').classList.contains('is-zoomed')) setResultZoomed(false);
+        else if (floatingControls.classList.contains('visible')) setFilterPanelOpen(false);
+        else return false;
+        return true;
+    }
+
+    function hasOpenPanel() {
+        return pdfPreviewModal.style.display === 'block'
+            || document.getElementById('resultImage').classList.contains('is-zoomed')
+            || floatingControls.classList.contains('visible');
+    }
+
+    function goHome() {
+        cancelProcessing();
+        showView('home');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    function backToEditor() {
+        showView('editor');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    const syncBackNavigation = createBackNavigation({
+        getDepth: () => ({ home: 0, editor: 1, result: 2 })[currentView()] + (hasOpenPanel() ? 1 : 0),
+        goBack: () => {
+            if (closeTopPanel()) return true;
+            if (currentView() === 'result') {
+                backToEditor();
+                return true;
+            }
+            if (pointsDirty && !window.confirm('返回首頁會放棄這張照片和目前的調整。要繼續嗎？')) return false;
+            goHome();
+            return true;
+        }
+    });
+
+    document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') closeTopPanel();
+    });
+
+    // 可以分享哪些檔案；有些瀏覽器有分享功能，但不支援分享檔案
+    function canShareFileType(name, type) {
+        try {
+            return !!navigator.canShare?.({ files: [new File(['test'], name, { type })] });
+        } catch (_) {
+            return false;
+        }
+    }
+    const canSharePdf = canShareFileType('test.pdf', 'application/pdf');
+    const sharePagesButtons = [document.getElementById('btnSharePdfPages'), document.getElementById('btnShareCardSheet')];
+    shareBtn.classList.toggle('is-hidden', !canShareFileType('test.jpg', 'image/jpeg'));
+    [sharePdfBtn, ...sharePagesButtons].forEach(btn => btn.classList.toggle('is-hidden', !canSharePdf));
+
     let imageObj = new Image();
 
     function revokeCurrentImageObjectUrl() {
@@ -306,7 +398,7 @@ export function initScannerApp() {
     function getSourceQualityMessage() {
         if (!state.sourceImageInfo || !state.sourceImageInfo.wasPreScaled) return '';
 
-        return `已為避免手機記憶體不足，將原圖 ${formatDimensions(state.sourceImageInfo.originalWidth, state.sourceImageInfo.originalHeight)} 預縮到 ${formatDimensions(state.sourceImageInfo.workingWidth, state.sourceImageInfo.workingHeight)}；「目前載入畫質」會以這個尺寸裁切。`;
+        return `照片較大，已縮小到 ${formatDimensions(state.sourceImageInfo.workingWidth, state.sourceImageInfo.workingHeight)} 處理。`;
     }
 
     function updateSourceQualityNotice() {
@@ -447,7 +539,7 @@ export function initScannerApp() {
         const hasIssues = issues.length > 0;
         const message = hasIssues
             ? `品質提醒：${issues.join(' ')}`
-            : '品質檢查通過：未發現明顯模糊、曝光或裁切框問題。';
+            : '✅ 品質檢查通過';
 
         ['qualityCheckNotice', 'resultQualityInfo'].forEach(id => {
             const el = document.getElementById(id);
@@ -624,6 +716,7 @@ export function initScannerApp() {
         cvReady = true;
         updateEngineStatus();
         updateProcessButtonState();
+        drawCanvas(); // 引擎載入前就勾選的「去除陰影 / 白平衡」現在才能預覽
         runPendingOpenCvAutoDetect();
     }
 
@@ -742,8 +835,10 @@ export function initScannerApp() {
     });
     const chkShadow = document.getElementById('chkShadow');
     const chkWhiteBalance = document.getElementById('chkWhiteBalance');
-    chkShadow?.addEventListener('change', updateFilterHint);
-    chkWhiteBalance?.addEventListener('change', updateFilterHint);
+    [chkShadow, chkWhiteBalance].forEach(chk => chk.addEventListener('change', () => {
+        drawCanvas();
+        updateFilterHint();
+    }));
 
     // 將濾鏡重置邏輯獨立出來
     const resetFilters = () => {
@@ -758,6 +853,7 @@ export function initScannerApp() {
         const wbEl = document.getElementById('chkWhiteBalance');
         if (shadowEl) shadowEl.checked = false;
         if (wbEl) wbEl.checked = false;
+        document.getElementById('chkRoundCorners').checked = true;
         drawCanvas(); // 重繪畫布以取消濾鏡效果
         updateFilterHint();
     };
@@ -827,16 +923,8 @@ export function initScannerApp() {
     resetFiltersBtn.addEventListener('click', resetFilters);
 
     // 處理濾鏡面板的展開與收起
-    openFiltersBtn.addEventListener('click', () => {
-        floatingControls.classList.add('visible');
-        document.body.classList.add('controls-visible');
-        updateFilterHint();
-    });
-    closeFiltersBtn.addEventListener('click', () => {
-        floatingControls.classList.remove('visible');
-        document.body.classList.remove('controls-visible');
-        updateFilterHint();
-    });
+    openFiltersBtn.addEventListener('click', () => setFilterPanelOpen(true));
+    closeFiltersBtn.addEventListener('click', () => setFilterPanelOpen(false));
 
     // 將圖片載入完成的邏輯獨立出來，以便旋轉後能重複使用
     imageObj.onload = async () => {
@@ -848,12 +936,12 @@ export function initScannerApp() {
         canvas.width = imageObj.width;
         canvas.height = imageObj.height;
         softwarePreview.key = null; // 換了圖片，舊的預覽快取作廢
-        uploadCard.style.display = 'none'; // 隱藏首頁區塊，節省空間
-        editorCard.style.display = 'block';
+        resetTonePreview();
+        hideMagnifier();
+        pointsDirty = false;
+        showView('editor');
         showFirstTimeTutorialIfNeeded();
-        document.getElementById('resultCard').style.display = 'none';
         hideImagePrepStatus();
-        updatePdfCartVisibility();
 
         resetTransform(); // 載入新圖片時重置縮放狀態
 
@@ -876,7 +964,6 @@ export function initScannerApp() {
         await waitForPaint();
 
         // 依使用者選擇的演算法執行自動偵測；影像引擎尚未就緒時延後執行
-        pointsDirty = false;
         hideAlgoChip();
         let autoDetected = false;
         if (cvReady) {
@@ -926,6 +1013,8 @@ export function initScannerApp() {
             });
             state.sourceImageInfo = result.sourceImageInfo;
             state.currentFile = result.file;
+            // 上一張的濾鏡不一定適合這一張，除非使用者指定沿用
+            if (!document.getElementById('chkKeepFilters').checked) resetFilters();
             setImageSourceFromFile(state.currentFile);
         } catch (err) {
             console.error('圖片準備失敗', err);
@@ -977,7 +1066,7 @@ export function initScannerApp() {
         if (hasUnsavedResult()) {
             return window.confirm('這張還沒下載也沒加入多頁，貼上新圖片就沒了。要繼續嗎？');
         }
-        if (pointsDirty && document.getElementById('editorCard').style.display === 'block') {
+        if (pointsDirty && currentView() === 'editor') {
             return window.confirm('貼上新圖片會換掉目前正在調整的照片。要繼續嗎？');
         }
         return true;
@@ -1128,6 +1217,54 @@ export function initScannerApp() {
         return softwarePreview.canvas;
     }
 
+    // 「去除陰影 / 自動白平衡」的預覽。計算較慢，所以角點停下來後才算；拖曳途中顯示原圖，也比較好對準
+    const TONE_PREVIEW_DELAY_MS = 120;
+    const tonePreview = { layer: null, pointsKey: null, key: null, timer: null };
+    const toneFilterCanvas = document.createElement('canvas');
+    function resetTonePreview() {
+        clearTimeout(tonePreview.timer);
+        Object.assign(tonePreview, { layer: null, pointsKey: null, key: null });
+    }
+    function getTonePreview() {
+        const options = { whiteBalance: chkWhiteBalance.checked, shadow: chkShadow.checked };
+        clearTimeout(tonePreview.timer);
+        if (!cvReady || points.length !== 4 || (!options.whiteBalance && !options.shadow)) return null;
+
+        const pointsKey = JSON.stringify(points);
+        const key = pointsKey + JSON.stringify(options);
+        if (tonePreview.key !== key) {
+            tonePreview.timer = setTimeout(() => {
+                let layer = null;
+                try {
+                    layer = renderTonePreview(cv, imageObj, points, options);
+                } catch (err) {
+                    console.warn('濾鏡預覽失敗', err);
+                }
+                Object.assign(tonePreview, { layer, pointsKey, key });
+                drawCanvas();
+            }, TONE_PREVIEW_DELAY_MS);
+        }
+        return tonePreview.pointsKey === pointsKey ? tonePreview.layer : null;
+    }
+
+    // 放大鏡只在調整角點時出現，停手一段時間後收起，才不會一直擋住照片
+    const MAGNIFIER_HIDE_MS = 4000;
+    let magnifierVisible = false;
+    let magnifierTimer = null;
+    function showMagnifier() {
+        magnifierVisible = true;
+        clearTimeout(magnifierTimer);
+        magnifierTimer = setTimeout(() => {
+            if (draggingIdx !== -1 || draggingEdgeIdx !== -1) return showMagnifier(); // 手指還按著
+            hideMagnifier();
+            drawCanvas();
+        }, MAGNIFIER_HIDE_MS);
+    }
+    function hideMagnifier() {
+        magnifierVisible = false;
+        clearTimeout(magnifierTimer);
+    }
+
     // 繪製 Canvas
     function drawCanvas() {
         ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -1158,6 +1295,19 @@ export function initScannerApp() {
             ctx.filter = cssFilter;
             ctx.drawImage(imageObj, 0, 0);
             ctx.filter = 'none'; // 繪製完圖片後關閉濾鏡，以免影響紅點與綠線的顏色
+        }
+
+        const tone = getTonePreview();
+        if (tone) {
+            let layer = tone.canvas;
+            if (useSoftwareFilter) {
+                const { width, height } = tone.canvas;
+                layer = renderFiltered(toneFilterCanvas, tone.canvas, { sx: 0, sy: 0, sw: width, sh: height }, width, height, filterParams);
+            } else {
+                ctx.filter = cssFilter;
+            }
+            ctx.drawImage(layer, tone.x, tone.y, tone.width, tone.height);
+            ctx.filter = 'none';
         }
 
         // --- 繪製九宮格輔助線 ---
@@ -1280,7 +1430,9 @@ export function initScannerApp() {
 
         // --- 放大鏡 (Magnifier) 功能 ---
         let magCenter = null;
-        if (activeIdx !== -1) {
+        if (!magnifierVisible) {
+            // 沒有在調整角點
+        } else if (activeIdx !== -1) {
             magCenter = points[activeIdx];
         } else if (activeEdgeIdx !== -1) {
             magCenter = { x: (points[activeEdgeIdx].x + points[(activeEdgeIdx + 1) % 4].x) / 2, y: (points[activeEdgeIdx].y + points[(activeEdgeIdx + 1) % 4].y) / 2 };
@@ -1472,6 +1624,7 @@ export function initScannerApp() {
             const cornerHit = points.findIndex(p => Math.hypot(p.x - pos.x, p.y - pos.y) < hitRadius);
             if (cornerHit !== -1) {
                 // 點擊到「角點」— 兩段式：第一次僅選取，再點同一個才拖曳
+                showMagnifier();
                 selectedIdx = cornerHit;
                 selectedEdgeIdx = -1;
                 if (armedDragIdx === cornerHit) {
@@ -1489,6 +1642,7 @@ export function initScannerApp() {
                 const edgeHit = midpoints.findIndex(p => Math.hypot(p.x - pos.x, p.y - pos.y) < hitRadius);
 
                 if (edgeHit !== -1) {
+                    showMagnifier();
                     selectedEdgeIdx = edgeHit;
                     selectedIdx = -1;
                     if (armedDragEdgeIdx === edgeHit) {
@@ -1503,6 +1657,7 @@ export function initScannerApp() {
                     isDragging = false;
                     lastPanPoint = null;
                 } else {
+                    hideMagnifier();
                     selectedIdx = -1;
                     selectedEdgeIdx = -1;
                     armedDragIdx = -1;
@@ -1624,6 +1779,7 @@ export function initScannerApp() {
             : [];
         if (!targets.length) return false;
 
+        showMagnifier();
         allowDeferredAutoDetect = false;
         pendingOpenCvAutoDetect = false;
         const moved = movePointsBy(targets, dx * step, dy * step);
@@ -1677,7 +1833,8 @@ export function initScannerApp() {
                 saturate: parseFloat(document.getElementById('slider_s').value) / 100.0,
                 sharp: parseFloat(document.getElementById('slider_sharp').value) / 100.0,
                 grayscale: !!document.getElementById('chkGrayscale').checked,
-                binarize: !!document.getElementById('chkBinarize').checked
+                binarize: !!document.getElementById('chkBinarize').checked,
+                roundCorners: !!document.getElementById('chkRoundCorners').checked
             }
         };
     }
@@ -1701,13 +1858,11 @@ export function initScannerApp() {
         } else {
             document.getElementById('resultSize').textContent = '';
         }
-        document.getElementById('editorCard').style.display = 'none';
-        floatingControls.classList.remove('visible');
-        document.body.classList.remove('controls-visible');
-        document.getElementById('resultCard').style.display = 'block';
-        resultSaved = false;
+        resultSaved = false; // 每次新的裁切結果都重置保存狀態
+        showView('result');
         updateQualityCheckNotice();
-        updatePdfCartVisibility();
+        // 先載入 PDF 套件：分享必須緊接在使用者點按之後，等下載會被瀏覽器拒絕
+        if (canSharePdf) getJsPdfConstructor().catch(() => {});
         window.scrollTo({ top: 0, behavior: 'smooth' });
     }
 
@@ -1865,6 +2020,9 @@ export function initScannerApp() {
             // 文字/證件類影像用 INTER_CUBIC 內插，比 INTER_LINEAR 銳利
             cv.warpPerspective(src, warped, perspectiveTransform, new cv.Size(finalW, finalH), cv.INTER_CUBIC, cv.BORDER_CONSTANT, new cv.Scalar());
 
+            const cornerRadii = params.filters.roundCorners
+                ? imageFilters.findRoundedCorners(warped, src, sortedPoints) : null;
+
             // 讓 UI 有機會呼吸，避免整條管線把主緒卡住
             const yieldToUI = () => new Promise(r => setTimeout(r, 0));
 
@@ -1874,24 +2032,9 @@ export function initScannerApp() {
             // --------------------------------------------------
             // 步驟 3a：自動白平衡 (Gray-world) — 讓紙張回到中性白
             // --------------------------------------------------
-            const isWhiteBalance = document.getElementById('chkWhiteBalance')?.checked;
-            if (isWhiteBalance) {
+            if (params.filters.whiteBalance) {
                 try {
-                    cv.cvtColor(warped, warped, cv.COLOR_RGBA2RGB, 0);
-                    const wbChannels = new cv.MatVector();
-                    cv.split(warped, wbChannels);
-                    // MatVector.get() 每次都回傳新的 Mat，用完要自己 delete，否則整塊影像會漏掉
-                    const singles = [0, 1, 2].map(ch => wbChannels.get(ch));
-                    const means = singles.map(single => cv.mean(single)[0]);
-                    const target = (means[0] + means[1] + means[2]) / 3;
-                    singles.forEach((single, ch) => {
-                        single.convertTo(single, -1, target / Math.max(1, means[ch]), 0);
-                        wbChannels.set(ch, single);
-                        single.delete();
-                    });
-                    cv.merge(wbChannels, warped);
-                    wbChannels.delete();
-                    cv.cvtColor(warped, warped, cv.COLOR_RGB2RGBA, 0);
+                    imageFilters.whiteBalance(cv, warped);
                 } catch (err) {
                     console.warn('白平衡失敗', err);
                 }
@@ -1902,59 +2045,11 @@ export function initScannerApp() {
             // --------------------------------------------------
             // 步驟 3b：陰影 / 光場校正 — 估計背景光後除掉
             // --------------------------------------------------
-            const isShadowRemoval = document.getElementById('chkShadow')?.checked;
-            if (isShadowRemoval) {
-                let workRGB = null, background = null, normalized = null;
+            if (params.filters.shadow) {
                 try {
-                    workRGB = new cv.Mat();
-                    cv.cvtColor(warped, workRGB, cv.COLOR_RGBA2RGB, 0);
-                    // 對每個 channel 用大 kernel morphology close 估計背景光場
-                    const bgChannels = new cv.MatVector();
-                    cv.split(workRGB, bgChannels);
-                    const shortSide = Math.min(warped.cols, warped.rows);
-                    const k = Math.max(15, Math.floor(shortSide / 40) | 1); // 奇數
-                    const morphK = cv.Mat.ones(k, k, cv.CV_8U);
-                    background = new cv.MatVector();
-                    for (let ch = 0; ch < 3; ch++) {
-                        const bg = new cv.Mat();
-                        const channel = bgChannels.get(ch);
-                        cv.morphologyEx(channel, bg, cv.MORPH_CLOSE, morphK);
-                        channel.delete();
-                        cv.GaussianBlur(bg, bg, new cv.Size(0, 0), shortSide / 40, shortSide / 40);
-                        background.push_back(bg);
-                        bg.delete();
-                    }
-                    morphK.delete();
-                    // 前景 / 背景 * 255：把光場除掉
-                    normalized = new cv.MatVector();
-                    for (let ch = 0; ch < 3; ch++) {
-                        const fgF = new cv.Mat();
-                        const bgF = new cv.Mat();
-                        const fg = bgChannels.get(ch);
-                        const bg = background.get(ch);
-                        fg.convertTo(fgF, cv.CV_32F);
-                        bg.convertTo(bgF, cv.CV_32F);
-                        fg.delete();
-                        bg.delete();
-                        // 避免除以 0：透過 convertTo 對每個像素 +1
-                        bgF.convertTo(bgF, cv.CV_32F, 1, 1);
-                        const div = new cv.Mat();
-                        cv.divide(fgF, bgF, div, 255, -1);
-                        const out = new cv.Mat();
-                        div.convertTo(out, cv.CV_8U);
-                        normalized.push_back(out);
-                        fgF.delete();
-                        bgF.delete();
-                        div.delete();
-                        out.delete();
-                    }
-                    cv.merge(normalized, workRGB);
-                    cv.cvtColor(workRGB, warped, cv.COLOR_RGB2RGBA, 0);
-                    bgChannels.delete();
+                    imageFilters.removeShadow(cv, warped);
                 } catch (err) {
                     console.warn('陰影校正失敗', err);
-                } finally {
-                    disposeCvResources(workRGB, background, normalized);
                 }
             }
 
@@ -2064,19 +2159,10 @@ export function initScannerApp() {
             // 步驟 8：輸出結果至畫布與清理記憶體
             // --------------------------------------------------
             if (isCancelled()) return;
-            cv.imshow('offscreenCanvas', finalResult);
-            document.getElementById('resultImage').src = document.getElementById('offscreenCanvas').toDataURL('image/jpeg', 0.95);
-            document.getElementById('resultSize').textContent = ''; // 清空舊的檔案大小
-            document.getElementById('resultResolution').textContent = `📐 圖片尺寸：${finalW} x ${finalH} 像素`;
-
-            document.getElementById('editorCard').style.display = 'none';
-            floatingControls.classList.remove('visible');
-            document.body.classList.remove('controls-visible');
-            document.getElementById('resultCard').style.display = 'block';
-            resultSaved = false; // 每次新的裁切結果都重置保存狀態
-            updateQualityCheckNotice();
-            updatePdfCartVisibility();
-            window.scrollTo({ top: 0, behavior: 'smooth' });
+            if (cornerRadii) imageFilters.fillRoundedCorners(finalResult, cornerRadii);
+            const outputCanvas = document.getElementById('offscreenCanvas');
+            cv.imshow(outputCanvas, finalResult);
+            showResultCard(outputCanvas.toDataURL('image/jpeg', 0.95), finalW, finalH);
 
         } catch(err) {
             if (isCancelled()) return;
@@ -2129,27 +2215,61 @@ export function initScannerApp() {
             });
     });
 
-    // 處理分享圖片邏輯 (Web Share API)
-    shareBtn.addEventListener('click', async () => {
-        const dataUrl = document.getElementById('resultImage').src;
-        if (!dataUrl || (!dataUrl.startsWith('data:image') && !dataUrl.startsWith('blob:'))) return;
+    // ---------- 分享檔案 (Web Share API) ----------
+    // 瀏覽器只允許在點按後的短時間內開啟分享。檔案準備太久時會被拒絕，
+    // 所以把做好的檔案留著，再按一次就能立刻分享。
+    let preparedShare = null; // { sources, file }
+    function getPreparedShare(sources) {
+        const matches = preparedShare?.sources.length === sources.length
+            && sources.every((source, i) => source === preparedShare.sources[i]);
+        return matches ? preparedShare.file : null;
+    }
 
+    // sources 用來判斷檔案內容是否相同；createFile() 回傳 File，使用者取消時回傳 null。回傳是否已分享
+    async function shareFile(sources, createFile) {
         try {
-            // 將 Base64 轉換回 File 物件以供分享
-            const res = await fetch(dataUrl);
-            const blob = await res.blob();
-            const file = new File([blob], 'id_card_scan.jpg', { type: 'image/jpeg' });
+            const file = getPreparedShare(sources) || await createFile();
+            preparedShare = null;
+            if (!file) return false;
+            preparedShare = { sources, file };
+            await navigator.share({ files: [file] });
+            preparedShare = null;
+            return true;
+        } catch (err) {
+            if (err.name === 'AbortError') return false; // 使用者自己取消
+            console.error('分享失敗', err);
+            alert(err.name === 'NotAllowedError' && preparedShare
+                ? '檔案準備好了，請再按一次分享。'
+                : '分享失敗，請改用下載或匯出。');
+            return false;
+        }
+    }
 
-            if (navigator.canShare && navigator.canShare({ files: [file] })) {
-                await navigator.share({
-                    title: '證件掃描',
-                    files: [file]
-                });
-                resultSaved = true; // 使用者取消時 share() 會 reject，不會走到這裡
-            } else {
-                alert('您的裝置或瀏覽器不支援直接分享圖片檔案，請先使用下載按鈕。');
-            }
-        } catch (err) { console.error('分享失敗或已取消:', err); }
+    function pdfToFile(pdf, name) {
+        return new File([pdf.output('blob')], name, { type: 'application/pdf' });
+    }
+
+    function getResultDataUrl() {
+        const src = document.getElementById('resultImage').src;
+        return src.startsWith('data:image') || src.startsWith('blob:') ? src : '';
+    }
+
+    shareBtn.addEventListener('click', async () => {
+        const dataUrl = getResultDataUrl();
+        if (!dataUrl) return;
+        const shared = await shareFile(['jpg', dataUrl], async () => {
+            const blob = await (await fetch(dataUrl)).blob();
+            return new File([blob], 'id_card_scan.jpg', { type: 'image/jpeg' });
+        });
+        if (shared && dataUrl === getResultDataUrl()) resultSaved = true;
+    });
+
+    sharePdfBtn.addEventListener('click', async () => {
+        const dataUrl = getResultDataUrl();
+        if (!dataUrl) return;
+        const shared = await shareFile(['pdf', dataUrl], async () =>
+            pdfToFile(await createA4Pdf([await loadImageFromDataUrl(dataUrl)]), 'id_card_scan.pdf'));
+        if (shared && dataUrl === getResultDataUrl()) resultSaved = true;
     });
 
     // 處理加入多頁文件邏輯
@@ -2166,10 +2286,7 @@ export function initScannerApp() {
         setTimeout(() => pdfCart?.classList.remove('is-bumping'), 500);
 
         // 退回首頁準備掃描下一張
-        document.getElementById('resultCard').style.display = 'none';
-        document.getElementById('uploadCard').style.display = 'block';
-        updatePdfCartVisibility();
-        window.scrollTo({ top: 0, behavior: 'smooth' });
+        goHome();
     });
 
     // 處理清空多頁文件邏輯
@@ -2181,78 +2298,66 @@ export function initScannerApp() {
         }
     });
 
-    // 處理匯出多頁 PDF 邏輯
-    btnGenerateMultiPdf.addEventListener('click', async () => {
+    // ---------- 匯出 / 分享多頁文件 ----------
+    // buttons 處理期間停用；busyButtons 另外顯示「處理中」
+    const btnPreviewExportPdf = document.getElementById('btnPreviewExportPdf');
+    const cardSheetButtons = [document.getElementById('btnCardSheet'), document.getElementById('btnPreviewCardSheet')];
+    const pagesButtons = [btnGenerateMultiPdf, btnPreviewExportPdf, ...cardSheetButtons, ...sharePagesButtons];
+    async function runPagesTask(busyButtons, task) {
         if (state.pdfPages.length === 0) return;
-
-        btnGenerateMultiPdf.disabled = true;
-        btnGenerateMultiPdf.textContent = '⏳ 處理中...';
-
-        // 依序將陣列中的圖片畫入 PDF 中
+        const labels = busyButtons.map(btn => btn.textContent);
+        pagesButtons.forEach(btn => { btn.disabled = true; });
+        busyButtons.forEach(btn => { btn.textContent = '⏳ 處理中...'; });
         try {
-            const jsPDF = await getJsPdfConstructor();
-            const pdf = new jsPDF({ orientation: 'p', unit: 'mm', format: 'a4' });
-            const A4_WIDTH = 210, A4_HEIGHT = 297, MARGIN = 10;
-
-            for (let i = 0; i < state.pdfPages.length; i++) {
-                const img = await loadImageFromDataUrl(state.pdfPages[i]);
-                if (i > 0) pdf.addPage(); // 第一頁不需要 addPage
-                const imgRatio = img.width / img.height;
-                let imgWidth = A4_WIDTH - MARGIN * 2;
-                let imgHeight = imgWidth / imgRatio;
-
-                    // 若圖片過長，限制其高度並等比縮小寬度，然後置中
-                if (imgHeight > A4_HEIGHT - MARGIN * 2) {
-                    imgHeight = A4_HEIGHT - MARGIN * 2;
-                    imgWidth = imgHeight * imgRatio;
-                }
-                const x = (A4_WIDTH - imgWidth) / 2;
-                pdf.addImage(img, 'JPEG', x, MARGIN, imgWidth, imgHeight);
-            }
-
-            pdf.save('multi_page_scan.pdf');
-            pagesExported = true;
+            const pages = [...state.pdfPages];
+            const done = await task(pages);
+            // 處理途中又加入新的頁面時，新的那幾頁還沒匯出
+            if (done && pages.length === state.pdfPages.length) pagesExported = true;
         } catch (err) {
-            console.error('多頁 PDF 匯出失敗', err);
+            console.error('PDF 匯出失敗', err);
             alert('匯出 PDF 時發生錯誤，請稍後再試。');
         } finally {
-            btnGenerateMultiPdf.disabled = false;
-            btnGenerateMultiPdf.textContent = '📥 匯出 PDF';
-        }
-    });
-
-    // 證件拼版：每 2 頁拼成一張 A4（上正面、下反面，實際大小）
-    async function exportCardSheets() {
-        if (state.pdfPages.length === 0) return;
-        const labels = cardSheetButtons.map(btn => btn.textContent);
-        cardSheetButtons.forEach(btn => { btn.disabled = true; btn.textContent = '⏳ 處理中...'; });
-        try {
-            const images = await Promise.all(state.pdfPages.map(loadImageFromDataUrl));
-
-            const warnings = [];
-            const notCards = images.flatMap((img, i) => (isCardShaped(img) ? [] : [i + 1]));
-            if (notCards.length) {
-                warnings.push(`第 ${notCards.join('、')} 頁不像證件的比例，會縮小到證件大小。`);
-            }
-            if (images.length % 2 === 1) {
-                warnings.push(images.length === 1
-                    ? '目前只有 1 頁，拼版會只有正面。'
-                    : `共 ${images.length} 頁，最後一張 A4 會只有一面。`);
-            }
-            if (warnings.length && !confirm(`${warnings.join('\n')}\n仍要匯出嗎？`)) return;
-
-            const pdf = await createCardSheetPdf(images);
-            pdf.save('id_card_a4.pdf');
-            pagesExported = true;
-        } catch (err) {
-            console.error('證件拼版匯出失敗', err);
-            alert('匯出證件拼版時發生錯誤，請稍後再試。');
-        } finally {
-            cardSheetButtons.forEach((btn, i) => { btn.disabled = false; btn.textContent = labels[i]; });
+            pagesButtons.forEach(btn => { btn.disabled = false; });
+            busyButtons.forEach((btn, i) => { btn.textContent = labels[i]; });
         }
     }
-    cardSheetButtons.forEach(btn => btn.addEventListener('click', exportCardSheets));
-    document.getElementById('btnPreviewExportPdf').addEventListener('click', () => btnGenerateMultiPdf.click());
+
+    const loadPages = pages => Promise.all(pages.map(loadImageFromDataUrl));
+
+    // 每頁一張 A4
+    const createPagesPdf = async pages => createA4Pdf(await loadPages(pages));
+
+    // 證件拼版：每 2 頁拼成一張 A4（上正面、下反面，實際大小）。使用者取消時回傳 null
+    async function createConfirmedCardSheetPdf(pages) {
+        const images = await loadPages(pages);
+        const warnings = [];
+        const notCards = images.flatMap((img, i) => (isCardShaped(img) ? [] : [i + 1]));
+        if (notCards.length) {
+            warnings.push(`第 ${notCards.join('、')} 頁不像證件的比例，會縮小到證件大小。`);
+        }
+        if (images.length % 2 === 1) {
+            warnings.push(images.length === 1
+                ? '目前只有 1 頁，拼版會只有正面。'
+                : `共 ${images.length} 頁，最後一張 A4 會只有一面。`);
+        }
+        if (warnings.length && !confirm(`${warnings.join('\n')}\n仍要繼續嗎？`)) return null;
+        return createCardSheetPdf(images);
+    }
+
+    function bindPagesPdf(createPdf, fileName, exportButtons, shareButton) {
+        exportButtons.forEach(btn => btn.addEventListener('click', () => runPagesTask(exportButtons, async (pages) => {
+            const pdf = await createPdf(pages);
+            pdf?.save(fileName);
+            return !!pdf;
+        })));
+        shareButton.addEventListener('click', () => runPagesTask([shareButton], pages =>
+            shareFile([fileName, ...pages], async () => {
+                const pdf = await createPdf(pages);
+                return pdf && pdfToFile(pdf, fileName);
+            })));
+    }
+    bindPagesPdf(createPagesPdf, 'multi_page_scan.pdf', [btnGenerateMultiPdf, btnPreviewExportPdf], sharePagesButtons[0]);
+    bindPagesPdf(createConfirmedCardSheetPdf, 'id_card_a4.pdf', cardSheetButtons, sharePagesButtons[1]);
 
     // 頁面排序按鈕：HTML5 拖放在觸控裝置上不可靠，手機改用按鈕調整順序
     function createMoveButton(symbol, label, from, to) {
@@ -2337,8 +2442,7 @@ export function initScannerApp() {
                         // 如果刪到沒剩半頁，自動關閉預覽視窗
                         if (state.pdfPages.length === 0) {
                             setTimeout(() => {
-                                pdfPreviewModal.style.display = 'none';
-                                document.body.style.overflow = '';
+                                setPreviewOpen(false);
                             }, 800); // 稍微延遲讓使用者看見空狀態提示
                         }
                     }
@@ -2385,48 +2489,17 @@ export function initScannerApp() {
         }
     }
 
-    btnPreviewPdfCart.addEventListener('click', () => {
-        renderPdfPreview();
-        pdfPreviewModal.style.display = 'block';
-        document.body.style.overflow = 'hidden'; // 防止預覽時背景網頁跟著滾動
-    });
-
-    btnClosePreview.addEventListener('click', () => {
-        pdfPreviewModal.style.display = 'none';
-        document.body.style.overflow = ''; // 恢復背景網頁滾動
-    });
+    btnPreviewPdfCart.addEventListener('click', () => setPreviewOpen(true));
+    btnClosePreview.addEventListener('click', () => setPreviewOpen(false));
 
     // 處理單張下載 PDF 邏輯
     downloadPdfBtn.addEventListener('click', async () => {
-        const imgData = document.getElementById('resultImage').src;
-        if (!imgData || (!imgData.startsWith('data:image') && !imgData.startsWith('blob:'))) return;
-
+        const dataUrl = getResultDataUrl();
+        if (!dataUrl) return;
         try {
-            const jsPDF = await getJsPdfConstructor();
-            const img = await loadImageFromDataUrl(imgData);
-            const pdf = new jsPDF({
-                orientation: 'p', // portrait (直向)
-                unit: 'mm',
-                format: 'a4'
-            });
-
-            const A4_WIDTH = 210;
-            const A4_HEIGHT = 297;
-            const MARGIN = 10;
-
-            const imgRatio = img.width / img.height;
-            let imgWidth = A4_WIDTH - MARGIN * 2;
-            let imgHeight = imgWidth / imgRatio;
-
-            // 若圖片過長，限制其高度並等比縮小寬度，然後置中
-            if (imgHeight > A4_HEIGHT - MARGIN * 2) {
-                imgHeight = A4_HEIGHT - MARGIN * 2;
-                imgWidth = imgHeight * imgRatio;
-            }
-            const x = (A4_WIDTH - imgWidth) / 2;
-            pdf.addImage(img, 'JPEG', x, MARGIN, imgWidth, imgHeight);
+            const pdf = await createA4Pdf([await loadImageFromDataUrl(dataUrl)]);
             pdf.save('id_card_scan.pdf');
-            resultSaved = true;
+            if (dataUrl === getResultDataUrl()) resultSaved = true;
         } catch (err) {
             console.error('PDF 匯出失敗', err);
             alert('匯出 PDF 時發生錯誤，請稍後再試。');
@@ -2434,26 +2507,15 @@ export function initScannerApp() {
     });
 
     // 處理重新調整邏輯
-    reeditBtn.addEventListener('click', () => {
-        document.getElementById('resultCard').style.display = 'none';
-        document.getElementById('editorCard').style.display = 'block';
-        updatePdfCartVisibility();
-        window.scrollTo({ top: 0, behavior: 'smooth' }); // 平滑捲動回編輯區
-    });
+    reeditBtn.addEventListener('click', backToEditor);
 
     // 處理重拍/退回首頁邏輯
-    btnRetake.addEventListener('click', () => {
-        cancelProcessing();
-        document.getElementById('editorCard').style.display = 'none';
-        document.getElementById('uploadCard').style.display = 'block';
-        updatePdfCartVisibility();
-        window.scrollTo({ top: 0, behavior: 'smooth' });
-    });
+    btnRetake.addEventListener('click', goHome);
 
     // 結果圖點擊放大 / 再點縮回：省去 pinch-to-zoom 的複雜手勢，讓使用者能檢查文字細節
     const resultImageEl = document.getElementById('resultImage');
     resultImageEl?.addEventListener('click', () => {
-        resultImageEl.classList.toggle('is-zoomed');
+        setResultZoomed(!resultImageEl.classList.contains('is-zoomed'));
     });
 
     // 結果頁「下一張」：回到首頁繼續掃描下一份文件；若尚未保存則先確認
@@ -2464,11 +2526,7 @@ export function initScannerApp() {
                 const proceed = window.confirm('這張還沒下載也沒加入多頁，直接下一張就沒了。要繼續嗎？');
                 if (!proceed) return;
             }
-            document.getElementById('resultCard').style.display = 'none';
-            document.getElementById('editorCard').style.display = 'none';
-            document.getElementById('uploadCard').style.display = 'block';
-            updatePdfCartVisibility();
-            window.scrollTo({ top: 0, behavior: 'smooth' });
+            goHome();
         });
     }
 

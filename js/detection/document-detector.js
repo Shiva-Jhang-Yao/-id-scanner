@@ -82,6 +82,12 @@ function framingScore(quad, w, h) {
 }
 
 // 在縮圖上取樣的工具；img = { data (RGB), w, h }
+// Mat.data 直接指向 WASM 記憶體；之後只要記憶體擴充，它就會失效、讀不到任何值。
+// 需要保留到其他 OpenCV 運算之後的資料，要先複製一份。
+function copyPixels(mat) {
+    return new Uint8Array(mat.data);
+}
+
 function createSampler({ data, w, h }) {
     const offset = (x, y) => {
         const px = x < 0 ? 0 : x > w - 1 ? w - 1 : Math.round(x);
@@ -428,7 +434,7 @@ export async function detectDocument(cv, image, { targetHeight, methods, pause =
         const rgb = newMat(), smooth = newMat();
         cv.cvtColor(input.mat, rgb, cv.COLOR_RGBA2RGB);
         cv.GaussianBlur(rgb, smooth, new cv.Size(5, 5), 0);
-        const sampler = createSampler({ data: smooth.data, w, h });
+        const sampler = createSampler({ data: copyPixels(smooth), w, h });
 
         // close 會抹掉亮底上的深色內容，open 相反（深色證件上的淺色字）
         const size = Math.max(9, Math.round(Math.min(w, h) * 0.035)) | 1;
@@ -493,7 +499,7 @@ export function snapCorner(cv, image, points, index, { targetHeight, maxMove }) 
         const { ratio } = input;
         cv.cvtColor(input.mat, rgb, cv.COLOR_RGBA2RGB);
         cv.GaussianBlur(rgb, smooth, new cv.Size(5, 5), 0);
-        const sampler = createSampler({ data: smooth.data, w: input.mat.cols, h: input.mat.rows });
+        const sampler = createSampler({ data: copyPixels(smooth), w: input.mat.cols, h: input.mat.rows });
 
         const at = i => ({ x: points[i].x / ratio, y: points[i].y / ratio });
         const corner = at(index), before = at((index + 3) % 4), after = at((index + 1) % 4);
