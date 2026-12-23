@@ -242,7 +242,21 @@
         <div id="resultSourceInfo" class="source-quality-note"></div>
         <div id="resultQualityInfo" class="source-quality-note"></div>
         <img id="resultImage" alt="裁切結果 (點擊放大)" title="點擊放大檢視">
+        <div id="resultMarkupInfo" class="source-quality-note" role="status"></div>
         <div class="result-actions">
+            <button id="redactBtn" class="result-action button-muted icon-text-btn">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="3" y="4" width="18" height="16" rx="2"/>
+                    <rect x="7" y="10" width="10" height="4" fill="currentColor"/>
+                </svg>
+                <span>遮蓋個資</span>
+            </button>
+            <button id="watermarkBtn" class="result-action button-muted icon-text-btn">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M12 3s6 6.5 6 11a6 6 0 0 1-12 0c0-4.5 6-11 6-11z"/>
+                </svg>
+                <span>浮水印</span>
+            </button>
             <button id="downloadJpgBtn" class="result-action button-success icon-text-btn">
                 <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <path d="M12 4v12"/>
@@ -408,12 +422,51 @@
         </div>
     </div>
 
+    <!-- 遮蓋個資 / 浮水印 -->
+    <div id="markupPanel" class="markup-panel is-hidden" role="dialog" aria-modal="true" aria-label="遮蓋個資與浮水印">
+        <div class="markup-tabs" role="tablist">
+            <button id="markupTabRedact" class="markup-tab" role="tab" aria-controls="markupRedactTools">⬛ 遮蓋個資</button>
+            <button id="markupTabWatermark" class="markup-tab" role="tab" aria-controls="markupWatermarkTools">💧 浮水印</button>
+        </div>
+        <div id="markupRedactTools" class="markup-tools" role="tabpanel" aria-labelledby="markupTabRedact">
+            <p class="markup-hint">用手指拖出黑框蓋住內容；拉黃點調整大小，兩指可以放大。</p>
+            <div class="markup-buttons">
+                <button id="markupUndo" class="button-panel">↶ 復原</button>
+                <button id="markupDelete" class="button-panel">🗑️ 刪除這塊</button>
+                <button id="markupClear" class="button-panel">全部清除</button>
+            </div>
+        </div>
+        <div id="markupWatermarkTools" class="markup-tools is-hidden" role="tabpanel" aria-labelledby="markupTabWatermark">
+            <input type="text" id="watermarkText" class="watermark-text" maxlength="40" autocomplete="off" enterkeyhint="done"
+                   aria-label="浮水印文字" placeholder="例：僅供○○銀行開戶使用">
+            <div id="watermarkPurposes" class="markup-buttons">
+                <button class="button-panel" data-purpose="租屋">租屋</button>
+                <button class="button-panel" data-purpose="開戶">開戶</button>
+                <button class="button-panel" data-purpose="申辦門號">門號</button>
+                <button class="button-panel" data-purpose="求職">求職</button>
+                <button class="button-panel" data-purpose="">不加</button>
+            </div>
+            <div class="watermark-options">
+                <label class="watermark-date"><input type="checkbox" id="watermarkDate" checked> 加上日期</label>
+                <label>大小 <input type="range" id="watermarkSize" min="3" max="10" step="0.5" value="5"></label>
+                <label>濃淡 <input type="range" id="watermarkOpacity" min="10" max="70" step="5" value="30"></label>
+            </div>
+        </div>
+        <div id="markupStage" class="markup-stage">
+            <canvas id="markupCanvas" class="markup-canvas"></canvas>
+        </div>
+        <div class="markup-footer">
+            <button id="markupCancel" class="button-muted">取消</button>
+            <button id="markupApply" class="button-primary">套用</button>
+        </div>
+    </div>
+
     <!-- 供 OpenCV.js 進行背景運算的隱藏畫布 -->
     <canvas id="offscreenCanvas" class="offscreen-canvas"></canvas>
 
     <!-- 版本號顯示 -->
     <div class="version-badge">
-        v2.10.1
+        v2.11.0
     </div>
     <script type="module" src="./js/app.js"></script>
 </body>
