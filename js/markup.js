@@ -69,6 +69,31 @@ export function fillBoxes(ctx, boxes) {
     }
 }
 
+function canvasToJpeg(canvas) {
+    return new Promise((resolve, reject) => {
+        canvas.toBlob(blob => (blob ? resolve(blob) : reject(new Error('無法輸出圖片'))), 'image/jpeg', 0.95);
+    });
+}
+
+// 影像順時針轉 90 度時，遮蓋區塊跟著轉到同一個位置。height 是轉之前的影像高度。
+// 浮水印不用轉：重新畫上去，文字才會是正的
+export function rotateMarkup({ boxes, watermark }, height) {
+    return { boxes: boxes.map(({ x, y, w, h }) => ({ x: height - y - h, y: x, w: h, h: w })), watermark };
+}
+
+// 把影像順時針轉 turns 次 90 度，輸出新的 JPG
+export function rotateImage(image, turns) {
+    const { naturalWidth, naturalHeight } = image;
+    const canvas = document.createElement('canvas');
+    [canvas.width, canvas.height] = turns % 2 ? [naturalHeight, naturalWidth] : [naturalWidth, naturalHeight];
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return Promise.reject(new Error('無法建立畫布'));
+    ctx.translate(canvas.width / 2, canvas.height / 2);
+    ctx.rotate(turns * Math.PI / 2);
+    ctx.drawImage(image, -naturalWidth / 2, -naturalHeight / 2);
+    return canvasToJpeg(canvas);
+}
+
 // 輸出新的 JPG。遮蓋處的像素直接改成黑色，原本的內容不會留在檔案裡
 export function renderMarkup(image, markup) {
     const canvas = document.createElement('canvas');
@@ -79,7 +104,5 @@ export function renderMarkup(image, markup) {
     ctx.drawImage(image, 0, 0);
     drawWatermark(ctx, canvas.width, canvas.height, markup.watermark);
     fillBoxes(ctx, markup.boxes); // 最後才塗黑，確保完全不透明
-    return new Promise((resolve, reject) => {
-        canvas.toBlob(blob => (blob ? resolve(blob) : reject(new Error('無法輸出圖片'))), 'image/jpeg', 0.95);
-    });
+    return canvasToJpeg(canvas);
 }

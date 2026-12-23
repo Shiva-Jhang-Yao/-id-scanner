@@ -649,6 +649,34 @@ body.canvas-pointer-active #detectionAlgo {
     gap: 8px;
     margin-top: 15px;
 }
+/* 結果的編輯工具：一排三個，字多的寬一點 */
+.result-tools {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: 4fr 3fr 3fr;
+    gap: 8px;
+}
+.result-tools .result-action {
+    padding: 12px 4px;
+    gap: 5px;
+}
+.queue-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    min-height: 44px;
+    margin-bottom: 8px;
+    padding: 0 4px 0 12px;
+    font-size: 0.9rem;
+    font-weight: 600;
+}
+.queue-bar.is-hidden,
+.queue-bar .is-hidden { display: none; }
+.queue-bar button {
+    min-height: 44px;
+    margin: 0;
+}
 /* 檔名欄位：橫跨兩欄 */
 .file-name {
     grid-column: 1 / -1;

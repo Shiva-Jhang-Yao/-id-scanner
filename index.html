@@ -54,7 +54,7 @@
             <button class="btn-secondary is-hidden" id="btnPaste">📋 剪貼簿貼上</button>
         </div>
         <input type="file" id="cameraInput" accept="image/*" capture="environment" class="is-hidden">
-        <input type="file" id="galleryInput" accept="image/*" class="is-hidden">
+        <input type="file" id="galleryInput" accept="image/*" multiple class="is-hidden">
 
         <div id="imagePrepStatus" class="task-status" role="status" aria-live="polite" aria-hidden="true">
             <div class="spinner"></div>
@@ -109,6 +109,12 @@
             也可以用下方方向鍵慢慢微調。
         </div>
         <button class="first-time-tip-close" id="firstTimeTipClose">知道了</button>
+    </div>
+
+    <!-- 從相簿一次選了好幾張時，顯示處理到第幾張 -->
+    <div id="queueBar" class="queue-bar is-hidden">
+        <span id="queueText" role="status"></span>
+        <button id="btnSkipPhoto" class="button-panel" type="button">略過這張</button>
     </div>
 
     <div class="card is-hidden" id="editorCard">
@@ -248,19 +254,28 @@
         <img id="resultImage" alt="裁切結果 (點擊放大)" title="點擊放大檢視">
         <div id="resultMarkupInfo" class="source-quality-note" role="status"></div>
         <div class="result-actions">
-            <button id="redactBtn" class="result-action button-muted icon-text-btn">
-                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <rect x="3" y="4" width="18" height="16" rx="2"/>
-                    <rect x="7" y="10" width="10" height="4" fill="currentColor"/>
-                </svg>
-                <span>遮蓋個資</span>
-            </button>
-            <button id="watermarkBtn" class="result-action button-muted icon-text-btn">
-                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M12 3s6 6.5 6 11a6 6 0 0 1-12 0c0-4.5 6-11 6-11z"/>
-                </svg>
-                <span>浮水印</span>
-            </button>
+            <div class="result-tools">
+                <button id="redactBtn" class="result-action button-muted icon-text-btn">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <rect x="3" y="4" width="18" height="16" rx="2"/>
+                        <rect x="7" y="10" width="10" height="4" fill="currentColor"/>
+                    </svg>
+                    <span>遮蓋個資</span>
+                </button>
+                <button id="watermarkBtn" class="result-action button-muted icon-text-btn">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M12 3s6 6.5 6 11a6 6 0 0 1-12 0c0-4.5 6-11 6-11z"/>
+                    </svg>
+                    <span>浮水印</span>
+                </button>
+                <button id="rotateResultBtn" class="result-action button-muted icon-text-btn" aria-label="旋轉結果 90 度">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M21 12a9 9 0 1 1-3-6.7"/>
+                        <polyline points="21 4 21 10 15 10"/>
+                    </svg>
+                    <span>旋轉</span>
+                </button>
+            </div>
             <label class="file-name">
                 <span>檔名</span>
                 <input type="text" id="resultFileName" list="fileNameSuggestions" maxlength="40" autocomplete="off" enterkeyhint="done" placeholder="掃描">
@@ -497,7 +512,7 @@
 
     <!-- 版本號顯示 -->
     <div class="version-badge">
-        v2.13.3
+        v2.14.0
     </div>
 </main>
     <script type="module" src="./js/app.js"></script>
