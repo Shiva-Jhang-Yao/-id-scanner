@@ -344,18 +344,45 @@ export function initScannerApp() {
         if (e.key === 'Escape') closeTopPanel();
     });
 
-    // 可以分享哪些檔案；有些瀏覽器有分享功能，但不支援分享檔案
+    // 可以分享哪些檔案；有些瀏覽器有分享功能，但不支援分享檔案。
+    // 有些瀏覽器（例如部分版本的三星瀏覽器）canShare 說可以、實際分享 PDF 卻會拒絕，
+    // 只能試過才知道，所以把被拒絕的類型記下來；瀏覽器更新後 (UA 改變) 再重新嘗試
+    const SHARE_REFUSED_KEY = 'shareRefused';
+    const refusedShareTypes = new Set((() => {
+        try {
+            const saved = JSON.parse(localStorage.getItem(SHARE_REFUSED_KEY));
+            return saved?.browser === navigator.userAgent ? saved.types : [];
+        } catch (_) {
+            return [];
+        }
+    })());
+    function rememberRefusedShare(type) {
+        refusedShareTypes.add(type);
+        try {
+            localStorage.setItem(SHARE_REFUSED_KEY, JSON.stringify({ browser: navigator.userAgent, types: [...refusedShareTypes] }));
+        } catch (_) {}
+        updateShareButtons();
+    }
     function canShareFileType(name, type) {
+        if (refusedShareTypes.has(type)) return false;
         try {
             return !!navigator.canShare?.({ files: [new File(['test'], name, { type })] });
         } catch (_) {
             return false;
         }
     }
-    const canSharePdf = canShareFileType('test.pdf', 'application/pdf');
     const sharePagesButtons = [document.getElementById('btnSharePdfPages'), document.getElementById('btnShareCardSheet')];
-    shareBtn.classList.toggle('is-hidden', !canShareFileType('test.jpg', 'image/jpeg'));
-    [sharePdfBtn, ...sharePagesButtons].forEach(btn => btn.classList.toggle('is-hidden', !canSharePdf));
+    let canSharePdf = false;
+    function updateShareButtons() {
+        const canShareJpg = canShareFileType('test.jpg', 'image/jpeg');
+        canSharePdf = canShareFileType('test.pdf', 'application/pdf');
+        shareBtn.classList.toggle('is-hidden', !canShareJpg);
+        [sharePdfBtn, ...sharePagesButtons].forEach(btn => btn.classList.toggle('is-hidden', !canSharePdf));
+        // 只剩一顆時佔滿整列
+        shareBtn.classList.toggle('result-action-wide', !canSharePdf);
+        sharePdfBtn.classList.toggle('result-action-wide', !canShareJpg);
+    }
+    updateShareButtons();
 
     let imageObj = new Image();
 
@@ -2198,26 +2225,19 @@ export function initScannerApp() {
         const dataUrl = document.getElementById('resultImage').src;
         if (!dataUrl || (!dataUrl.startsWith('data:image') && !dataUrl.startsWith('blob:'))) return;
 
-        // 將 Base64 轉換為 Blob 進行下載，解決手機瀏覽器因網址過長導致下載無反應的問題
         fetch(dataUrl)
             .then(res => res.blob())
             .then(blob => {
                 document.getElementById('resultSize').textContent = `| 💾 檔案大小：${formatBytes(blob.size)}`;
-                const blobUrl = URL.createObjectURL(blob);
-                const link = document.createElement('a');
-                link.href = blobUrl;
-                link.download = 'id_card_processed.jpg';
-                document.body.appendChild(link);
-                link.click();
-                document.body.removeChild(link);
-                URL.revokeObjectURL(blobUrl); // 釋放記憶體
+                downloadBlob(blob, 'id_card_processed.jpg');
                 resultSaved = true;
             });
     });
 
     // ---------- 分享檔案 (Web Share API) ----------
-    // 瀏覽器只允許在點按後的短時間內開啟分享。檔案準備太久時會被拒絕，
-    // 所以把做好的檔案留著，再按一次就能立刻分享。
+    // 分享被拒絕 (NotAllowedError) 有兩種可能，處理方式不同：
+    // 1. 檔案準備太久，離使用者點按已經隔了一段時間 → 把做好的檔案留著，再按一次就能立刻分享
+    // 2. 瀏覽器不允許分享這種檔案 → 再按幾次都沒用，直接改成下載
     let preparedShare = null; // { sources, file }
     function getPreparedShare(sources) {
         const matches = preparedShare?.sources.length === sources.length
@@ -2225,24 +2245,51 @@ export function initScannerApp() {
         return matches ? preparedShare.file : null;
     }
 
-    // sources 用來判斷檔案內容是否相同；createFile() 回傳 File，使用者取消時回傳 null。回傳是否已分享
+    // sources 用來判斷檔案內容是否相同；createFile() 回傳 File，使用者取消時回傳 null。
+    // 回傳檔案是否已經交給使用者（分享或下載）
     async function shareFile(sources, createFile) {
+        let file = null;
+        let justClicked = false;
         try {
-            const file = getPreparedShare(sources) || await createFile();
+            const prepared = getPreparedShare(sources);
             preparedShare = null;
+            file = prepared || await createFile();
             if (!file) return false;
-            preparedShare = { sources, file };
+            // 舊瀏覽器沒有 userActivation：檔案是上次就做好的，代表這次一按就分享
+            justClicked = navigator.userActivation ? navigator.userActivation.isActive : !!prepared;
             await navigator.share({ files: [file] });
-            preparedShare = null;
             return true;
         } catch (err) {
             if (err.name === 'AbortError') return false; // 使用者自己取消
             console.error('分享失敗', err);
-            alert(err.name === 'NotAllowedError' && preparedShare
-                ? '檔案準備好了，請再按一次分享。'
-                : '分享失敗，請改用下載或匯出。');
-            return false;
+            if (!file) {
+                alert('檔案製作失敗，請稍後再試。');
+                return false;
+            }
+            if (err.name === 'NotAllowedError' && !justClicked) {
+                preparedShare = { sources, file };
+                alert('檔案準備好了，請再按一次分享。');
+                return false;
+            }
+            const kind = file.type === 'application/pdf' ? ' PDF' : '圖片';
+            if (err.name === 'NotAllowedError') rememberRefusedShare(file.type);
+            downloadBlob(file, file.name);
+            alert(`這個瀏覽器無法直接分享${kind}，已改為下載「${file.name}」。\n`
+                + '請到 LINE 或 Email 附加這個檔案；改用 Chrome 開啟本站，通常就能直接分享。');
+            return true;
         }
+    }
+
+    // 用 Blob 網址下載，避免 data URL 過長時手機瀏覽器沒有反應
+    function downloadBlob(blob, fileName) {
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = fileName;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 60000); // 太早釋放，有些手機瀏覽器會下載失敗
     }
 
     function pdfToFile(pdf, name) {
@@ -2333,7 +2380,7 @@ export function initScannerApp() {
         const warnings = [];
         const notCards = images.flatMap((img, i) => (isCardShaped(img) ? [] : [i + 1]));
         if (notCards.length) {
-            warnings.push(`第 ${notCards.join('、')} 頁不像證件的比例，會縮小到證件大小。`);
+            warnings.push(`第 ${notCards.join('、')} 頁不像證件或名片的比例，會縮小到卡片大小。`);
         }
         if (images.length % 2 === 1) {
             warnings.push(images.length === 1

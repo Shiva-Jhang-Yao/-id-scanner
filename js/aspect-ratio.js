@@ -1,10 +1,11 @@
 // 自動比例：從四個角點推算文件真正的長寬比，並對應到常見尺寸
 
+// min ~ max 是推算值落在哪個範圍時採用。證件與名片只差 5%，以兩者中間為界
 const PRESETS = [
-    { label: '證件', ratio: 1.586 },
-    { label: 'A4', ratio: 1.414 }
+    { label: 'A4', ratio: 1.414, min: 1.343, max: 1.485 },
+    { label: '證件', ratio: 1.586, min: 1.507, max: 1.627 },
+    { label: '名片', ratio: 90 / 54, min: 1.627, max: 1.72 }
 ];
-const PRESET_TOLERANCE = 0.05;
 
 // 手機主鏡頭約 26mm 等效焦距；換算成像素約為影像對角線的 0.6 倍
 const FOCAL_PER_DIAGONAL = 0.6;
@@ -34,11 +35,11 @@ export function estimateAspectRatio(points, imageWidth, imageHeight) {
     return Number.isFinite(ratio) ? ratio : null;
 }
 
-// 接近證件或 A4 就用標準比例，都不像則照推算出的比例。
+// 接近 A4、證件或名片就用標準比例，都不像則照推算出的比例。
 // ratio 為 0 代表無法判斷，等同「自由比例」
 export function detectAspectRatio(points, imageWidth, imageHeight) {
     const ratio = estimateAspectRatio(points, imageWidth, imageHeight);
     if (!ratio) return { label: '', ratio: 0 };
-    const preset = PRESETS.find(p => Math.abs(ratio / p.ratio - 1) <= PRESET_TOLERANCE);
+    const preset = PRESETS.find(p => ratio >= p.min && ratio < p.max);
     return preset || { label: '依邊框', ratio };
 }

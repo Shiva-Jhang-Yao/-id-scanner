@@ -80,19 +80,32 @@ export async function createA4Pdf(images) {
 // ---------- 證件正反面拼版 ----------
 
 const A4 = { width: 210, height: 297 };
-// ISO/IEC 7810 ID-1：身分證、健保卡、駕照、信用卡共用的尺寸 (mm)
-const CARD = { long: 85.6, short: 53.98 };
+// 卡片實際尺寸 (mm)
+const CARD_SIZES = [
+    { long: 85.6, short: 53.98 }, // ISO/IEC 7810 ID-1：身分證、健保卡、駕照、信用卡
+    { long: 90, short: 54 }       // 名片
+];
 const CARD_GAP = 20;
 
-// 長寬比是否接近標準卡片；直放、橫放都算
-export function isCardShaped({ width, height }, tolerance = 0.08) {
+// 影像的長寬比與某個卡片尺寸相差多少（0.05 = 5%）；直放、橫放都算
+function cardDifference({ width, height }, { long, short }) {
     const ratio = Math.max(width, height) / Math.min(width, height);
-    return Math.abs(ratio / (CARD.long / CARD.short) - 1) <= tolerance;
+    return Math.abs(ratio / (long / short) - 1);
+}
+
+function closestCardSize(image) {
+    return CARD_SIZES.reduce((best, size) => (cardDifference(image, size) < cardDifference(image, best) ? size : best));
+}
+
+// 長寬比是否接近證件或名片
+export function isCardShaped(image, tolerance = 0.08) {
+    return cardDifference(image, closestCardSize(image)) <= tolerance;
 }
 
 // 以實際大小放進卡片框內，維持原比例不變形；直放的影像使用直放的框
 function fitToCard({ width, height }) {
-    const [boxW, boxH] = width >= height ? [CARD.long, CARD.short] : [CARD.short, CARD.long];
+    const { long, short } = closestCardSize({ width, height });
+    const [boxW, boxH] = width >= height ? [long, short] : [short, long];
     const scale = Math.min(boxW / width, boxH / height);
     return { width: width * scale, height: height * scale };
 }
