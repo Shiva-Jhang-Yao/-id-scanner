@@ -3,7 +3,9 @@
 <head>
     <meta charset="UTF-8">
     <!-- 針對手機瀏覽器最佳化 viewport -->
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <!-- 照片不外流：由瀏覽器擋下對其他網站的連線、圖片和表單。影像引擎需要 unsafe-eval 才能執行 -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-eval'; img-src 'self' data: blob:; connect-src 'self' data: blob:; object-src 'none'; form-action 'none'; base-uri 'none'">
     <title>手機證件掃描器</title>
     <!-- PWA 標籤 -->
     <link rel="manifest" href="./manifest.json">
@@ -15,10 +17,12 @@
     <link rel="preload" as="script" href="./vendor/opencv-4.8.0.js">
 </head>
 <body>
+<main>
+    <h1 class="visually-hidden">手機證件掃描器</h1>
 
     <div id="cvLoading" class="engine-status">
         <div class="spinner"></div>
-        <div id="engineStatusText">正在背景載入 AI 與影像引擎；你可以先拍照或選取照片。</div>
+        <div id="engineStatusText">影像引擎正在背景載入；你可以先拍照或選取照片。</div>
     </div>
 
     <!-- 多頁文件購物車 (右下角浮動 badge) -->
@@ -173,7 +177,7 @@
                         <polyline points="9 6 15 12 9 18"/>
                     </svg>
                 </button>
-                <select id="nudgeStep" class="compact-select nudge-step-inline">
+                <select id="nudgeStep" aria-label="每次微調的距離" class="compact-select nudge-step-inline">
                     <option value="1">1px</option>
                     <option value="5" selected>5px</option>
                     <option value="10">10px</option>
@@ -182,7 +186,7 @@
             </div>
             <!-- 裁切設定：橫向 -->
             <div class="editor-settings">
-                <select id="aspectRatio" class="compact-select">
+                <select id="aspectRatio" aria-label="裁切比例" class="compact-select">
                     <option value="auto">🎯 自動比例</option>
                     <option value="1.586">💳 證件 (1.586:1)</option>
                     <option value="1.667">📇 名片 (90 × 54 mm)</option>
@@ -191,7 +195,7 @@
                     <option value="1.778">📺 16:9 螢幕</option>
                     <option value="0">✂️ 自由比例</option>
                 </select>
-                <select id="outputResolution" class="compact-select">
+                <select id="outputResolution" aria-label="輸出解析度" class="compact-select">
                     <option value="0">🌟 目前載入畫質</option>
                     <option value="1920">📱 高畫質 1920px</option>
                     <option value="1080">💻 標準 1080px</option>
@@ -362,27 +366,27 @@
             </label>
         </div>
         <div class="slider-group">
-            <label>亮度</label>
+            <label for="slider_b">亮度</label>
             <input type="range" id="slider_b" min="0" max="200" value="100">
             <span class="val" id="val_b">100</span>
         </div>
         <div class="slider-group">
-            <label>對比</label>
+            <label for="slider_c">對比</label>
             <input type="range" id="slider_c" min="0" max="300" value="100">
             <span class="val" id="val_c">1.0</span>
         </div>
         <div class="slider-group">
-            <label>飽和</label>
+            <label for="slider_s">飽和</label>
             <input type="range" id="slider_s" min="0" max="300" value="100">
             <span class="val" id="val_s">1.0</span>
         </div>
         <div class="slider-group">
-            <label>降噪</label>
+            <label for="slider_denoise">降噪</label>
             <input type="range" id="slider_denoise" min="0" max="100" value="0">
             <span class="val" id="val_denoise">0.0</span>
         </div>
         <div class="slider-group">
-            <label>銳化</label>
+            <label for="slider_sharp">銳化</label>
             <input type="range" id="slider_sharp" min="0" max="200" value="100">
             <span class="val" id="val_sharp">1.0</span>
         </div>
@@ -393,7 +397,7 @@
             </label>
             <div id="snapStrengthContainer">
                 <span class="snap-strength-label">力道:<span id="snapStrengthValue">弱</span></span>
-                <input type="range" id="snapStrength" min="1" max="5" value="2">
+                <input type="range" id="snapStrength" aria-label="吸附力道" min="1" max="5" value="2">
             </div>
         </div>
     </div>
@@ -428,9 +432,16 @@
                     <button id="btnShareCardSheet" class="button-panel is-hidden">📤 分享拼版</button>
                     <span class="modal-action-note">每 2 頁一張 A4：上正面、下反面，實際大小</span>
                 </div>
+                <button id="btnPreviewClear" class="button-panel modal-clear">🗑️ 清空全部頁面</button>
             </div>
         </div>
     </div>
+
+    <!-- 有多個選項的詢問；內容由 askChoice() 填入 -->
+    <dialog id="choiceDialog" class="choice-dialog" aria-labelledby="choiceMessage">
+        <p id="choiceMessage"></p>
+        <div id="choiceButtons" class="choice-buttons"></div>
+    </dialog>
 
     <!-- 檔名建議 -->
     <datalist id="fileNameSuggestions">
@@ -486,8 +497,9 @@
 
     <!-- 版本號顯示 -->
     <div class="version-badge">
-        v2.13.2
+        v2.13.3
     </div>
+</main>
     <script type="module" src="./js/app.js"></script>
 </body>
 </html>

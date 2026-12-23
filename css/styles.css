@@ -15,19 +15,20 @@
     --hint-bg: #fbf3e9;
 
     /* 統一色票（溫暖系） */
-    --color-primary: #d97757;
-    --color-primary-hover: #c1613f;
-    --color-primary-grad-from: #e08a5b;
-    --color-primary-grad-to: #f4a261;
+    --color-primary: #b85533;
+    --color-primary-hover: #a04524;
+    --color-primary-grad-from: #a84a2a;
+    --color-primary-grad-to: #bd5a36;
     --color-info: #e8a87c;
     --color-info-hover: #d68e5f;
-    --color-success: #8bab78;
-    --color-success-hover: #6f925e;
-    --color-danger: #c25a41;
-    --color-danger-hover: #a1462f;
+    --color-success: #577743;
+    --color-success-hover: #466136;
+    --color-danger: #a83f2a;
+    --color-danger-hover: #8f3322;
     --color-muted: #ffb47a;
     --color-muted-hover: #ff9f5a;
     --color-on-warm: #4a2b0d;
+    --color-accent-text: #a84a2a; /* 直接寫在背景上的重點文字 */
 }
 
 @media (prefers-color-scheme: dark) {
@@ -45,6 +46,7 @@
         --btn-sec-active: #3c3c3c;
         --highlight-bg: #0d2a46;
         --hint-bg: #2a2a2a;
+        --color-accent-text: #f0a080;
     }
 }
 
@@ -64,6 +66,18 @@ body {
     margin-bottom: 12px;
 }
 h2 { margin-top: 0; font-size: 1.2rem; }
+/* 連點按鈕時不要觸發瀏覽器的雙擊放大 */
+button, label, select, input { touch-action: manipulation; }
+/* 只給螢幕報讀器 */
+.visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
 
 .is-hidden {
     display: none;
@@ -111,6 +125,7 @@ h2 { margin-top: 0; font-size: 1.2rem; }
 .button-success:hover { background-color: var(--color-success-hover); }
 .button-primary { background-color: var(--color-primary); }
 .button-primary:hover { background-color: var(--color-primary-hover); }
+.button-panel.button-primary, .button-panel.button-danger { color: #fff; }
 
 /* 舊版 pdf-cart 卡片保留（未使用），改用右下角浮動 badge */
 .pdf-cart-badge {
@@ -227,7 +242,6 @@ h2 { margin-top: 0; font-size: 1.2rem; }
 .camera-caption {
     font-size: 0.85rem;
     font-weight: normal;
-    opacity: 0.9;
     margin-top: 6px;
 }
 .upload-actions {
@@ -281,7 +295,7 @@ h2 { margin-top: 0; font-size: 1.2rem; }
 .privacy-note {
     margin-top: 12px;
     font-size: 0.78rem;
-    color: var(--color-primary);
+    color: var(--color-accent-text);
     font-weight: 600;
     letter-spacing: 0.3px;
 }
@@ -379,7 +393,7 @@ body.editor-active .update-toast { display: none; }
     position: absolute;
     top: 8px;
     left: 8px;
-    background: rgba(217, 119, 87, 0.92);
+    background: var(--color-primary);
     color: #fff;
     padding: 4px 10px;
     border-radius: 999px;
@@ -508,7 +522,7 @@ body.editor-active .update-toast { display: none; }
     padding: 6px;
     border-radius: 6px;
     border: 1px solid var(--border-color);
-    font-size: 0.85rem;
+    font-size: 16px; /* 小於 16px 時 iPhone 會自動放大整頁 */
     width: 100%;
     background: var(--input-bg);
     color: var(--text-main);
@@ -527,7 +541,7 @@ body.editor-active .update-toast { display: none; }
 .snap-toggle {
     cursor: pointer;
     font-size: 0.85rem;
-    color: var(--color-primary);
+    color: var(--color-accent-text);
     font-weight: bold;
     display: flex;
     align-items: center;
@@ -777,6 +791,34 @@ body.canvas-pointer-active #detectionAlgo {
     font-size: 0.78rem;
     line-height: 1.4;
 }
+.modal-clear {
+    grid-column: 1 / -1;
+    width: 100%;
+    min-height: 44px;
+    margin: 0;
+    background: transparent;
+    color: var(--color-accent-text);
+    border: 1px solid currentColor;
+}
+.choice-dialog {
+    width: min(320px, calc(100vw - 64px));
+    padding: 18px;
+    border: none;
+    border-radius: 14px;
+    background: var(--card-bg);
+    color: var(--text-main);
+    box-shadow: 0 12px 32px rgba(0,0,0,0.3);
+}
+.choice-dialog::backdrop { background: rgba(0,0,0,0.6); }
+.choice-dialog p {
+    margin: 0 0 14px;
+    line-height: 1.6;
+}
+.choice-buttons {
+    display: grid;
+    gap: 8px;
+}
+.choice-buttons button { min-height: 48px; }
 .pdf-move-btn {
     width: 40px;
     min-height: 40px;
@@ -908,6 +950,23 @@ body.markup-open .version-badge { display: none; }
 .markup-footer button {
     min-height: 48px;
 }
+/* 手機橫放：工具放左邊，圖片用右邊整個高度。
+   限制寬度是因為直放時跳出鍵盤，畫面高度也會變得很矮 */
+@media (max-height: 480px) and (min-width: 600px) {
+    .markup-panel:not(.is-hidden) {
+        display: grid;
+        grid-template-columns: 270px 1fr;
+        grid-template-rows: auto 1fr auto;
+    }
+    .markup-tabs, .markup-tools, .markup-footer { grid-column: 1; }
+    .markup-tools { overflow-y: auto; }
+    .markup-buttons { flex-wrap: wrap; }
+    .markup-stage {
+        grid-column: 2;
+        grid-row: 1 / -1;
+        min-height: 0;
+    }
+}
 .offscreen-canvas {
     display: none;
 }
@@ -972,7 +1031,7 @@ canvas {
     width: 32px;
     font-size: 0.85rem;
     font-weight: bold;
-    color: #d97757;
+    color: var(--color-accent-text);
     text-align: left;
     font-family: monospace;
 }
@@ -988,7 +1047,7 @@ button {
     font-size: 1rem;
     font-weight: bold;
     color: white;
-    background-color: #d97757;
+    background-color: var(--color-primary);
     border: none;
     border-radius: 8px;
     cursor: pointer;
@@ -1010,7 +1069,7 @@ button:disabled { background-color: var(--border-color); color: var(--text-muted
 #resultImage { max-width: 100%; border-radius: 8px; margin-top: 10px; border: 1px solid var(--border-light); }
 .data-box { background: var(--border-light); padding: 10px; border-radius: 8px; margin-top: 10px; font-family: monospace; font-size: 1rem; }
 
-#loading { display: none; text-align: center; color: #d97757; font-weight: bold; font-size: 0.9rem; margin-bottom: 8px; }
+#loading { display: none; text-align: center; color: var(--color-accent-text); font-weight: bold; font-size: 0.9rem; margin-bottom: 8px; }
 /* 拍照與上傳按鈕 (新版精美 UI) */
 @keyframes pulse-shadow {
     0% { box-shadow: 0 4px 15px rgba(217, 119, 87, 0.3); }
@@ -1128,10 +1187,12 @@ select:focus {
     max-height: 56vh; /* 留空間看得到照片預覽 */
     overflow-y: auto;
     transform: translateY(100%);
-    transition: transform 0.3s ease-out;
+    visibility: hidden; /* 收起時不讓鍵盤或螢幕報讀器選到 */
+    transition: transform 0.3s ease-out, visibility 0.3s;
 }
 #floatingControls.visible {
     transform: translateY(0);
+    visibility: visible;
 }
 body.controls-visible {
     padding-bottom: 56vh; /* 預留空間避免內容被覆蓋 */

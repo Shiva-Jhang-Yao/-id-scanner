@@ -35,6 +35,14 @@ test('離線：安裝後沒有網路也能掃描並匯出 PDF，而且不連第�
     expect(external).toEqual([]);
 });
 
+test('離線：從帶有參數的連結開啟也能用', async ({ page, context }) => {
+    await openApp(page, server.url);
+    await page.evaluate(() => navigator.serviceWorker.ready.then(() => true));
+    await context.setOffline(true);
+    await page.goto(`${server.url}?fbclid=test`);
+    await waitForEngine(page);
+});
+
 test('更新：發布新版後跳出提示，按下更新就換成新版', async ({ page }) => {
     watchPage(page);
     await openApp(page, server.url);

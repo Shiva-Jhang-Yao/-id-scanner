@@ -1,5 +1,5 @@
 import { createAppState } from './state.js';
-import { waitForPaint, setStatusPanel, hideStatusPanel } from './ui.js';
+import { askChoice, closeChoice, waitForPaint, setStatusPanel, hideStatusPanel } from './ui.js';
 import { prepareImageFile } from './image-loader.js';
 import { getJsPdfConstructor, loadImageFromDataUrl, isCardShaped, createA4Pdf, createCardSheetPdf } from './pdf-export.js';
 import { detectAspectRatio } from './aspect-ratio.js';
@@ -148,8 +148,11 @@ export function initScannerApp() {
         if (chip) chip.classList.remove('is-visible');
     }
 
-    btnCamera.addEventListener('click', () => cameraInput.click());
-    btnGallery.addEventListener('click', () => galleryInput.click());
+    for (const [button, input] of [[btnCamera, cameraInput], [btnGallery, galleryInput]]) {
+        button.addEventListener('click', async () => {
+            if (await chooseDocumentForNextPage()) input.click();
+        });
+    }
 
     function setImagePrepStatus(title, message) {
         setStatusPanel(imagePrepStatus, imagePrepTitle, imagePrepMessage, title, message);
@@ -230,6 +233,31 @@ export function initScannerApp() {
     }
 
     let pagesExported = false;
+    let exportedFileName = '';
+    let appendToExported = false; // 已經選了「接在上一份後面」，加入這一頁時不要再問
+
+    function setPages(pages) {
+        state.pdfPages = pages;
+        pdfPageCount.textContent = pages.length;
+        updatePdfCartVisibility();
+    }
+
+    // 多頁文件匯出後又要加新的一頁：可能是同一份的下一頁，也可能是另一個人的證件。
+    // 不能自己猜，否則不同人的證件會混進同一個檔案。使用者取消時回傳 false
+    async function chooseDocumentForNextPage() {
+        if (!pagesExported || appendToExported || state.pdfPages.length === 0) return true;
+        const choice = await askChoice(`上一份文件（${state.pdfPages.length} 頁）已經匯出。接下來這張是？`, [
+            { value: 'new', label: '開始新的一份' },
+            { value: 'append', label: '接在上一份後面' }
+        ]);
+        if (choice === 'new') {
+            setPages([]);
+            pagesExported = false;
+            if (customFileName === exportedFileName) setCustomFileName(''); // 匯出後才改的名稱是給新的這份用的
+        }
+        appendToExported = choice === 'append';
+        return choice !== null;
+    }
 
     function hasUnsavedResult() {
         return document.getElementById('resultCard').style.display === 'block' && !resultSaved;
@@ -280,6 +308,7 @@ export function initScannerApp() {
         if (view !== 'editor') setFilterPanelOpen(false);
         setResultZoomed(false);
         setPreviewOpen(false);
+        closeChoice();
         updatePdfCartVisibility();
         syncBackNavigation();
     }
@@ -347,11 +376,16 @@ export function initScannerApp() {
 
     function goHome() {
         cancelProcessing();
+        appendToExported = false;
         resetFileNameForNextDocument();
         cleanResult = null; // 沒有遮蓋的版本不要留著
         resultMarkup = createEmptyMarkup();
         showView('home');
         window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    function confirmLeaveEditor() {
+        return !pointsDirty || window.confirm('返回首頁會放棄這張照片和目前的調整。要繼續嗎？');
     }
 
     function backToEditor() {
@@ -406,7 +440,7 @@ export function initScannerApp() {
                 backToEditor();
                 return true;
             }
-            if (pointsDirty && !window.confirm('返回首頁會放棄這張照片和目前的調整。要繼續嗎？')) return false;
+            if (!confirmLeaveEditor()) return false;
             goHome();
             return true;
         }
@@ -1137,6 +1171,7 @@ export function initScannerApp() {
     }
     if (btnPaste) {
         btnPaste.addEventListener('click', async () => {
+            if (!await chooseDocumentForNextPage()) return;
             try {
                 const clipboardItems = await navigator.clipboard.read();
                 let foundImage = false;
@@ -1174,13 +1209,13 @@ export function initScannerApp() {
     }
 
     // 支援從剪貼簿貼上照片
-    window.addEventListener('paste', (e) => {
+    window.addEventListener('paste', async (e) => {
         if (markupEditor.isOpen()) return; // 正在輸入浮水印文字
         const items = (e.clipboardData || window.clipboardData).items;
         for (let i = 0; i < items.length; i++) {
             if (items[i].kind === 'file' && items[i].type.startsWith('image/')) {
                 const file = items[i].getAsFile();
-                if (!confirmReplaceByPaste()) break;
+                if (!confirmReplaceByPaste() || !await chooseDocumentForNextPage()) break;
                 resultMarkup = createEmptyMarkup(); // 換成另一份文件，不需要提醒遮蓋已清除
                 resetFileNameForNextDocument();
                 handleFileSelect({ target: { files: [file], value: '' } }); // 模擬 input change 事件
@@ -2407,13 +2442,13 @@ export function initScannerApp() {
     });
 
     // 處理加入多頁文件邏輯
-    addToPdfBtn.addEventListener('click', () => {
-        const dataUrl = document.getElementById('resultImage').src;
-        if (!dataUrl || (!dataUrl.startsWith('data:image') && !dataUrl.startsWith('blob:'))) return;
+    addToPdfBtn.addEventListener('click', async () => {
+        const dataUrl = getResultDataUrl();
+        // 結果頁也能匯出多頁文件，所以加入前也要確認是不是同一份
+        if (!dataUrl || !await chooseDocumentForNextPage()) return;
 
-        state.pdfPages.push(dataUrl);
+        setPages([...state.pdfPages, dataUrl]);
         pagesExported = false;
-        pdfPageCount.textContent = state.pdfPages.length;
         resultSaved = true;
         // 觸發右下角 badge 飛入動畫
         pdfCart?.classList.add('is-bumping');
@@ -2424,14 +2459,12 @@ export function initScannerApp() {
     });
 
     // 處理清空多頁文件邏輯
-    btnClearPdfCart.addEventListener('click', () => {
-        if (confirm(`確定要清空已掃描的 ${state.pdfPages.length} 頁文件嗎？`)) {
-            state.pdfPages = [];
-            pdfPageCount.textContent = '0';
-            updatePdfCartVisibility();
-            if (currentView() === 'home') resetFileNameForNextDocument();
-        }
-    });
+    [btnClearPdfCart, document.getElementById('btnPreviewClear')].forEach(btn => btn.addEventListener('click', () => {
+        if (!confirm(`確定要清空已掃描的 ${state.pdfPages.length} 頁文件嗎？`)) return;
+        setPages([]);
+        setPreviewOpen(false);
+        if (currentView() === 'home') resetFileNameForNextDocument();
+    }));
 
     // ---------- 匯出 / 分享多頁文件 ----------
     // buttons 處理期間停用；busyButtons 另外顯示「處理中」
@@ -2447,7 +2480,11 @@ export function initScannerApp() {
             const pages = [...state.pdfPages];
             const done = await task(pages);
             // 處理途中又加入新的頁面時，新的那幾頁還沒匯出
-            if (done && pages.length === state.pdfPages.length) pagesExported = true;
+            if (done && pages.length === state.pdfPages.length) {
+                pagesExported = true;
+                exportedFileName = customFileName;
+                appendToExported = false;
+            }
         } catch (err) {
             console.error('PDF 匯出失敗', err);
             alert('匯出 PDF 時發生錯誤，請稍後再試。');
@@ -2534,6 +2571,7 @@ export function initScannerApp() {
 
                 const img = document.createElement('img');
                 img.src = dataUrl;
+                img.alt = `第 ${index + 1} 頁`;
                 img.style.width = '100%';
                 img.style.display = 'block';
 
@@ -2555,6 +2593,7 @@ export function initScannerApp() {
 
                 const delBtn = document.createElement('button');
                 delBtn.innerHTML = '🗑️';
+                delBtn.setAttribute('aria-label', `刪除第 ${index + 1} 頁`);
                 delBtn.style.position = 'absolute';
                 delBtn.style.top = '5px';
                 delBtn.style.right = '5px';
@@ -2573,9 +2612,7 @@ export function initScannerApp() {
 
                 delBtn.addEventListener('click', () => {
                     if (confirm(`確定要刪除第 ${index + 1} 頁嗎？`)) {
-                        state.pdfPages.splice(index, 1);
-                        pdfPageCount.textContent = state.pdfPages.length;
-                        updatePdfCartVisibility();
+                        setPages(state.pdfPages.filter((_, i) => i !== index));
                         if (currentView() === 'home') resetFileNameForNextDocument();
                         renderPdfPreview(); // 刪除後立即重新渲染排版
 
@@ -2650,7 +2687,9 @@ export function initScannerApp() {
     reeditBtn.addEventListener('click', backToEditor);
 
     // 處理重拍/退回首頁邏輯
-    btnRetake.addEventListener('click', goHome);
+    btnRetake.addEventListener('click', () => {
+        if (confirmLeaveEditor()) goHome();
+    });
 
     // 結果圖點擊放大 / 再點縮回：省去 pinch-to-zoom 的複雜手勢，讓使用者能檢查文字細節
     const resultImageEl = document.getElementById('resultImage');

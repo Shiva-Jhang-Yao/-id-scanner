@@ -1,5 +1,5 @@
 const CACHE_PREFIX = 'id-scanner-';
-const CACHE_NAME = `${CACHE_PREFIX}v2.13.2`; // 更新版本號以觸發 PWA 強制更新
+const CACHE_NAME = `${CACHE_PREFIX}v2.13.3`; // 更新版本號以觸發 PWA 強制更新
 
 // App 自己的檔案：檔名不變、內容會變，安裝時必須略過 HTTP 快取，否則新版快取可能裝進舊檔
 const appFiles = [
@@ -70,7 +70,8 @@ self.addEventListener('fetch', event => {
 
     event.respondWith((async () => {
         const cache = await caches.open(CACHE_NAME);
-        const cachedResponse = await cache.match(event.request);
+        // 忽略網址參數：從 LINE、Facebook 點進來會多出 ?fbclid=… 之類的字串，內容還是同一頁
+        const cachedResponse = await cache.match(event.request, { ignoreSearch: true });
         if (cachedResponse) return cachedResponse;
 
         const networkResponse = await fetch(event.request);
