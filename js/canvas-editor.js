@@ -880,7 +880,7 @@ export function initScannerApp() {
         const wbEl = document.getElementById('chkWhiteBalance');
         if (shadowEl) shadowEl.checked = false;
         if (wbEl) wbEl.checked = false;
-        document.getElementById('chkRoundCorners').checked = true;
+        document.getElementById('chkCleanEdges').checked = true;
         drawCanvas(); // 重繪畫布以取消濾鏡效果
         updateFilterHint();
     };
@@ -1861,7 +1861,7 @@ export function initScannerApp() {
                 sharp: parseFloat(document.getElementById('slider_sharp').value) / 100.0,
                 grayscale: !!document.getElementById('chkGrayscale').checked,
                 binarize: !!document.getElementById('chkBinarize').checked,
-                roundCorners: !!document.getElementById('chkRoundCorners').checked
+                cleanEdges: !!document.getElementById('chkCleanEdges').checked
             }
         };
     }
@@ -2047,8 +2047,9 @@ export function initScannerApp() {
             // 文字/證件類影像用 INTER_CUBIC 內插，比 INTER_LINEAR 銳利
             cv.warpPerspective(src, warped, perspectiveTransform, new cv.Size(finalW, finalH), cv.INTER_CUBIC, cv.BORDER_CONSTANT, new cv.Scalar());
 
-            const cornerRadii = params.filters.roundCorners
+            const cornerRadii = params.filters.cleanEdges
                 ? imageFilters.findRoundedCorners(warped, src, sortedPoints) : null;
+            if (cornerRadii) imageFilters.removeEdgeLines(cv, warped, src, perspectiveTransform, cornerRadii);
 
             // 讓 UI 有機會呼吸，避免整條管線把主緒卡住
             const yieldToUI = () => new Promise(r => setTimeout(r, 0));

@@ -16,7 +16,7 @@
  *     outputRes: number,     // 0 = 不限
  *     filters: {
  *       whiteBalance, shadow, denoise (0~1), brightness (0~2, 1 = 不變),
- *       contrast (0~3), saturate (0~3), sharp (0~2), grayscale, binarize, roundCorners
+ *       contrast (0~3), saturate (0~3), sharp (0~2), grayscale, binarize, cleanEdges (圓角補白、去除邊緣細線)
  *     }
  *   }
  */
@@ -163,8 +163,9 @@ async function processImage(payload) {
         cv.warpPerspective(src, warped, perspectiveTransform,
             new cv.Size(finalW, finalH), cv.INTER_CUBIC, cv.BORDER_CONSTANT, new cv.Scalar());
 
-        const cornerRadii = filters.roundCorners
+        const cornerRadii = filters.cleanEdges
             ? imageFilters.findRoundedCorners(warped, src, sortedPoints) : null;
+        if (cornerRadii) imageFilters.removeEdgeLines(cv, warped, src, perspectiveTransform, cornerRadii);
 
         // -------- Step 3a: white balance (gray-world) --------
         if (filters.whiteBalance) {
