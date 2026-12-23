@@ -11,6 +11,7 @@ import { estimateBlurSigma } from './sharpness.js';
 import { createBackNavigation } from './navigation.js';
 import { createEmptyMarkup, getWatermarkLabel, hasMarkup } from './markup.js';
 import { createMarkupEditor } from './markup-editor.js';
+import { buildFileName, getDateSuffix } from './file-name.js';
 
 export function initScannerApp() {
     // ==========================================
@@ -318,8 +319,35 @@ export function initScannerApp() {
             || floatingControls.classList.contains('visible');
     }
 
+    // ---------- 檔名 ----------
+    // 結果頁與多頁預覽共用同一個名稱；只存在記憶體裡，因為可能含有姓名
+    const fileNameFields = ['result', 'pages'].map(key => ({
+        input: document.getElementById(`${key}FileName`),
+        suffix: document.getElementById(`${key}FileNameSuffix`)
+    }));
+    let customFileName = '';
+    function setCustomFileName(name) {
+        customFileName = name;
+        for (const { input, suffix } of fileNameFields) {
+            if (input.value !== name) input.value = name; // 輸入法選字中不要重設內容
+            suffix.textContent = getDateSuffix(name);
+        }
+    }
+    // 掃描另一份文件時清空，避免存成上一份的名稱；還有多頁沒處理完時，視為同一份文件的下一頁
+    function resetFileNameForNextDocument() {
+        if (state.pdfPages.length === 0) setCustomFileName('');
+    }
+    fileNameFields.forEach(({ input }) => {
+        input.addEventListener('input', () => setCustomFileName(input.value));
+        input.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' && !e.isComposing) input.blur(); // 收起手機鍵盤
+        });
+    });
+    setCustomFileName('');
+
     function goHome() {
         cancelProcessing();
+        resetFileNameForNextDocument();
         cleanResult = null; // 沒有遮蓋的版本不要留著
         resultMarkup = createEmptyMarkup();
         showView('home');
@@ -1154,6 +1182,7 @@ export function initScannerApp() {
                 const file = items[i].getAsFile();
                 if (!confirmReplaceByPaste()) break;
                 resultMarkup = createEmptyMarkup(); // 換成另一份文件，不需要提醒遮蓋已清除
+                resetFileNameForNextDocument();
                 handleFileSelect({ target: { files: [file], value: '' } }); // 模擬 input change 事件
                 break; // 找到第一張圖片就停止並處理
             }
@@ -2283,7 +2312,7 @@ export function initScannerApp() {
             .then(res => res.blob())
             .then(blob => {
                 setResultSize(blob.size);
-                downloadBlob(blob, 'id_card_processed.jpg');
+                downloadBlob(blob, getScanFileName('jpg'));
                 resultSaved = true;
             });
     });
@@ -2350,6 +2379,8 @@ export function initScannerApp() {
         return new File([pdf.output('blob')], name, { type: 'application/pdf' });
     }
 
+    const getScanFileName = extension => buildFileName(customFileName, '掃描', extension);
+
     function getResultDataUrl() {
         const src = document.getElementById('resultImage').src;
         return src.startsWith('data:image') || src.startsWith('blob:') ? src : '';
@@ -2358,9 +2389,10 @@ export function initScannerApp() {
     shareBtn.addEventListener('click', async () => {
         const dataUrl = getResultDataUrl();
         if (!dataUrl) return;
-        const shared = await shareFile(['jpg', dataUrl], async () => {
+        const fileName = getScanFileName('jpg');
+        const shared = await shareFile([fileName, dataUrl], async () => {
             const blob = await (await fetch(dataUrl)).blob();
-            return new File([blob], 'id_card_scan.jpg', { type: 'image/jpeg' });
+            return new File([blob], fileName, { type: 'image/jpeg' });
         });
         if (shared && dataUrl === getResultDataUrl()) resultSaved = true;
     });
@@ -2368,8 +2400,9 @@ export function initScannerApp() {
     sharePdfBtn.addEventListener('click', async () => {
         const dataUrl = getResultDataUrl();
         if (!dataUrl) return;
-        const shared = await shareFile(['pdf', dataUrl], async () =>
-            pdfToFile(await createA4Pdf([await loadImageFromDataUrl(dataUrl)]), 'id_card_scan.pdf'));
+        const fileName = getScanFileName('pdf');
+        const shared = await shareFile([fileName, dataUrl], async () =>
+            pdfToFile(await createA4Pdf([await loadImageFromDataUrl(dataUrl)]), fileName));
         if (shared && dataUrl === getResultDataUrl()) resultSaved = true;
     });
 
@@ -2396,6 +2429,7 @@ export function initScannerApp() {
             state.pdfPages = [];
             pdfPageCount.textContent = '0';
             updatePdfCartVisibility();
+            if (currentView() === 'home') resetFileNameForNextDocument();
         }
     });
 
@@ -2445,20 +2479,24 @@ export function initScannerApp() {
         return createCardSheetPdf(images);
     }
 
-    function bindPagesPdf(createPdf, fileName, exportButtons, shareButton) {
+    // defaultName：使用者沒有取名時的檔名
+    function bindPagesPdf(createPdf, defaultName, exportButtons, shareButton) {
+        const getFileName = () => buildFileName(customFileName, defaultName, 'pdf');
         exportButtons.forEach(btn => btn.addEventListener('click', () => runPagesTask(exportButtons, async (pages) => {
             const pdf = await createPdf(pages);
-            pdf?.save(fileName);
+            pdf?.save(getFileName());
             return !!pdf;
         })));
-        shareButton.addEventListener('click', () => runPagesTask([shareButton], pages =>
-            shareFile([fileName, ...pages], async () => {
+        shareButton.addEventListener('click', () => runPagesTask([shareButton], (pages) => {
+            const fileName = getFileName();
+            return shareFile([fileName, ...pages], async () => {
                 const pdf = await createPdf(pages);
                 return pdf && pdfToFile(pdf, fileName);
-            })));
+            });
+        }));
     }
-    bindPagesPdf(createPagesPdf, 'multi_page_scan.pdf', [btnGenerateMultiPdf, btnPreviewExportPdf], sharePagesButtons[0]);
-    bindPagesPdf(createConfirmedCardSheetPdf, 'id_card_a4.pdf', cardSheetButtons, sharePagesButtons[1]);
+    bindPagesPdf(createPagesPdf, '掃描文件', [btnGenerateMultiPdf, btnPreviewExportPdf], sharePagesButtons[0]);
+    bindPagesPdf(createConfirmedCardSheetPdf, '證件影本', cardSheetButtons, sharePagesButtons[1]);
 
     // 頁面排序按鈕：HTML5 拖放在觸控裝置上不可靠，手機改用按鈕調整順序
     function createMoveButton(symbol, label, from, to) {
@@ -2538,6 +2576,7 @@ export function initScannerApp() {
                         state.pdfPages.splice(index, 1);
                         pdfPageCount.textContent = state.pdfPages.length;
                         updatePdfCartVisibility();
+                        if (currentView() === 'home') resetFileNameForNextDocument();
                         renderPdfPreview(); // 刪除後立即重新渲染排版
 
                         // 如果刪到沒剩半頁，自動關閉預覽視窗
@@ -2599,7 +2638,7 @@ export function initScannerApp() {
         if (!dataUrl) return;
         try {
             const pdf = await createA4Pdf([await loadImageFromDataUrl(dataUrl)]);
-            pdf.save('id_card_scan.pdf');
+            pdf.save(getScanFileName('pdf'));
             if (dataUrl === getResultDataUrl()) resultSaved = true;
         } catch (err) {
             console.error('PDF 匯出失敗', err);
