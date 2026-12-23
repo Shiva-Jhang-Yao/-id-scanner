@@ -23,7 +23,7 @@
   - Unsharp Mask 銳化
   - 自適應二值化（block size 依短邊動態）
   - 邊角修飾：圓角證件的四角自動塗白，並去除邊緣露出桌面的細線
-- **⬛ 遮蓋個資**：用手指拖出黑框蓋住身分證字號、地址等內容，可移動、縮放、復原。輸出時直接把像素改成黑色，不是疊加的圖層，無法還原。
+- **⬛ 遮蓋個資**：自動標出文字的位置，點一下就遮蓋；也可以用手指拖出黑框。可移動、縮放、復原。只判斷位置、不辨識內容，全程在手機上處理。輸出時直接把像素改成黑色，不是疊加的圖層，無法還原。
 - **💧 浮水印**：斜向鋪滿「僅供○○使用」與日期，文字、大小、濃淡可調，降低證件影本被挪用的風險。
 - **📄 多頁掃描**：右下角浮動 badge 累積多頁，一鍵合併匯出 A4 PDF。
 - **🏷️ 自訂檔名**：下載和分享的檔案自動命名為「名稱_日期」，例如「身分證_20261223.pdf」。
@@ -63,6 +63,24 @@ python serve.py
 
 ---
 
+## ✅ 自動測試
+
+App 本身不需要安裝任何東西，只有執行測試時才需要 Node.js 22：
+
+```bash
+npm ci
+npx playwright install chromium   # 第一次執行時
+npm test                          # 全部測試
+npm run test:unit                 # 只跑單元測試，約 1 秒
+```
+
+- `tests/unit/`：檔名、比例、拼版尺寸、浮水印文字，以及版本號與離線快取清單是否一致
+- `tests/e2e/`：用 Chromium 實際操作 App，包含抓邊、裁切、遮蓋、匯出、分享、返回鍵、離線與更新
+
+測試照片都由程式即時畫出，專案裡沒有真實證件。每次開 PR 或更新 `main` 時，GitHub Actions 會自動執行。
+
+---
+
 ## 📤 部署到 GitHub Pages
 
 本專案是純靜態網站，不需要任何後端或建置步驟：
@@ -85,6 +103,7 @@ Service Worker 有版本號機制，你更新程式碼時只要改 `sw.js` 裡�
 ├─ icon.svg / icon-192.png / icon-512.png
 ├─ css/
 │  └─ styles.css
+├─ tests/                      # 自動測試（package.json、playwright.config.js 只供測試使用）
 ├─ vendor/                     # 第三方套件（檔名含版本號，升級時請換檔名並同步更新引用）
 │  ├─ opencv-4.8.0.js          # https://docs.opencv.org/4.8.0/opencv.js (Apache-2.0)
 │  └─ jspdf-2.5.1.umd.min.js   # npm jspdf@2.5.1 (MIT)
@@ -99,6 +118,7 @@ Service Worker 有版本號機制，你更新程式碼時只要改 `sw.js` 裡�
    ├─ file-name.js             # 檔名：名稱 + 日期，過濾不能用的字元
    ├─ markup.js                # 遮蓋個資與浮水印：繪製與輸出
    ├─ markup-editor.js         # 遮蓋個資與浮水印的編輯畫面（手勢、工具）
+   ├─ text-finder.js           # 找出文字的位置，供點一下遮蓋使用（不辨識內容）
    ├─ pdf-export.js            # jsPDF 匯出
    ├─ preview-filter.js        # 濾鏡預覽備援 (Safari 不支援 ctx.filter)
    ├─ sharpness.js             # 模糊程度估計
@@ -131,7 +151,6 @@ Service Worker 有版本號機制，你更新程式碼時只要改 `sw.js` 裡�
 - [ ] Tesseract.js OCR「複製文字」按鈕
 - [ ] 多頁模式頂端 toggle：拍完自動加入、免每次按「加入多頁」
 - [ ] 文字自動轉正（依水平線角度統計）
-- [ ] 純函式（document-detector.js / aspect-ratio.js）加單元測試
 
 ---
 

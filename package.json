@@ -1,0 +1,14 @@
+{
+  "name": "id-scanner",
+  "private": true,
+  "description": "只供執行自動測試；App 本身不需要安裝或建置",
+  "type": "module",
+  "scripts": {
+    "test": "npm run test:unit && npm run test:e2e",
+    "test:unit": "node --test \"tests/unit/*.test.js\"",
+    "test:e2e": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.63.0"
+  }
+}

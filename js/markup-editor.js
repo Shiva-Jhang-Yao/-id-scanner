@@ -1,12 +1,14 @@
 // 「遮蓋個資 / 浮水印」編輯畫面：全螢幕，套用後才會改到結果
 import { createEmptyMarkup, drawWatermark, fillBoxes, hasMarkup, renderMarkup } from './markup.js';
 import { loadImageFromDataUrl } from './pdf-export.js';
+import { findTextRegions } from './text-finder.js';
 
 const STAGE_MARGIN = 30;   // 影像四周留白，貼邊的區塊才拉得到控制點
 const HANDLE_OFFSET = 13;  // 控制點放在區塊外側，手指才不會擋住內容
 const HANDLE_REACH = 24;   // 控制點的觸控範圍
 const MIN_BOX_SIZE = 8;    // 比這小視為點按，不是拖曳（畫面像素）
 const MAX_ZOOM = 8;
+const TAP_REACH = 12;      // 點在文字旁邊這麼近也算點到（畫面像素）
 const WATERMARK_KEY = 'watermark';
 
 const clone = value => JSON.parse(JSON.stringify(value));
@@ -116,6 +118,11 @@ export function createMarkupEditor({ onApply, onToggle }) {
         ctx.drawImage(image, 0, 0);
         drawWatermark(ctx, image.naturalWidth, image.naturalHeight, markup.watermark);
         const active = markup.boxes[selected];
+        if (session.mode === 'redact') {
+            // 淡淡標出點一下就能遮蓋的文字
+            ctx.fillStyle = 'rgba(255, 176, 32, 0.22)';
+            session.textRegions.filter(region => !isCovered(region)).forEach(({ x, y, w, h }) => ctx.fillRect(x, y, w, h));
+        }
         fillBoxes(ctx, markup.boxes.filter(box => box !== active));
         if (!active) return;
 
@@ -167,6 +174,44 @@ export function createMarkupEditor({ onApply, onToggle }) {
     function deleteSelected() {
         const { markup, selected } = session;
         if (markup.boxes[selected]) changeBoxes(markup.boxes.filter((_, i) => i !== selected));
+    }
+
+    // ---------- 點一下文字就遮蓋 ----------
+    // 文字的中心已經在某個黑框裡
+    function isCovered({ x, y, w, h }) {
+        const cx = x + w / 2, cy = y + h / 2;
+        return session.markup.boxes.some(box => cx >= box.x && cx <= box.x + box.w && cy >= box.y && cy <= box.y + box.h);
+    }
+
+    // 找文字要花一點時間，等畫面出現後再做；找不到或失敗時仍然可以用拖曳的。
+    // 過程中不改提示文字：行數一變，圖片就會在手指底下移動
+    function findText() {
+        const current = session;
+        delete stage.dataset.textRegions;
+        setTimeout(() => {
+            if (session !== current) return;
+            try {
+                current.textRegions = findTextRegions(window.cv, current.image);
+            } catch (err) {
+                console.warn('找不到文字位置', err);
+            }
+            stage.dataset.textRegions = current.textRegions.length;
+            requestDraw();
+        }, 50);
+    }
+
+    // 點到的文字；重疊時選範圍最小的
+    function findTextAt({ x, y }) {
+        const reach = TAP_REACH / session.view.scale;
+        return session.textRegions
+            .filter(region => !isCovered(region))
+            .map((region) => {
+                const dx = Math.max(region.x - x, 0, x - region.x - region.w);
+                const dy = Math.max(region.y - y, 0, y - region.y - region.h);
+                return { region, distance: Math.hypot(dx, dy) };
+            })
+            .filter(({ distance }) => distance <= reach)
+            .sort((a, b) => a.distance - b.distance || a.region.w * a.region.h - b.region.w * b.region.h)[0]?.region;
     }
 
     // ---------- 手勢 ----------
@@ -246,11 +291,20 @@ export function createMarkupEditor({ onApply, onToggle }) {
             return;
         }
         const box = markup.boxes[gesture.index];
-        const tooSmall = gesture.type === 'draw'
-            && (!gesture.moved || box.w * view.scale < MIN_BOX_SIZE || box.h * view.scale < MIN_BOX_SIZE);
-        if (tooSmall) {
+        // 手指點按時會稍微滑動，移動很小仍算點按。控制點在黑框外側，可能剛好壓在別的文字上
+        const isTap = gesture.type === 'draw'
+            ? !gesture.moved || (box.w * view.scale < MIN_BOX_SIZE && box.h * view.scale < MIN_BOX_SIZE)
+            : gesture.type !== 'move' && !gesture.moved;
+        if (isTap) {
+            const text = findTextAt(gesture.start);
             cancelGesture();
-            selectBox(-1); // 點空白處 = 取消選取
+            if (text) changeBoxes([...session.markup.boxes, { ...text }], session.markup.boxes.length);
+            else if (gesture.type === 'draw') selectBox(-1); // 點空白處 = 取消選取
+            return;
+        }
+        // 太細的長條是誤觸，留著也看不清楚
+        if (gesture.type === 'draw' && Math.min(box.w, box.h) * view.scale < MIN_BOX_SIZE / 2) {
+            cancelGesture();
             return;
         }
         session.gesture = null;
@@ -393,6 +447,7 @@ export function createMarkupEditor({ onApply, onToggle }) {
             original: JSON.stringify(markup),
             markup: clone(markup),
             history: [],
+            textRegions: [],
             selected: -1,
             gesture: null
         };
@@ -402,6 +457,7 @@ export function createMarkupEditor({ onApply, onToggle }) {
         document.body.classList.add('markup-open');
         setMode(mode);
         updateButtons();
+        findText();
         tabs[mode].focus({ preventScroll: true });
         onToggle();
     }
