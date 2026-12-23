@@ -16,13 +16,13 @@
  *     outputRes: number,     // 0 = 不限
  *     filters: {
  *       whiteBalance, shadow, denoise (0~1), brightness (0~2, 1 = 不變),
- *       contrast (0~3), saturate (0~3), sharp (0~2), grayscale, binarize
+ *       contrast (0~3), saturate (0~3), sharp (0~2), grayscale, binarize, roundCorners
  *     }
  *   }
  */
 
 /* eslint-disable no-restricted-globals */
-importScripts('../../vendor/opencv-4.8.0.js');
+importScripts('../../vendor/opencv-4.8.0.js', '../image-filters.js');
 
 let cvReadyResolve;
 const cvReadyPromise = new Promise((res) => { cvReadyResolve = res; });
@@ -163,78 +163,24 @@ async function processImage(payload) {
         cv.warpPerspective(src, warped, perspectiveTransform,
             new cv.Size(finalW, finalH), cv.INTER_CUBIC, cv.BORDER_CONSTANT, new cv.Scalar());
 
+        const cornerRadii = filters.roundCorners
+            ? imageFilters.findRoundedCorners(warped, src, sortedPoints) : null;
+
         // -------- Step 3a: white balance (gray-world) --------
         if (filters.whiteBalance) {
             try {
-                cv.cvtColor(warped, warped, cv.COLOR_RGBA2RGB, 0);
-                const wbChannels = new cv.MatVector();
-                cv.split(warped, wbChannels);
-                // MatVector.get() 每次都回傳新的 Mat，用完要自己 delete，否則整塊影像會漏掉
-                const singles = [0, 1, 2].map(ch => wbChannels.get(ch));
-                const means = singles.map(single => cv.mean(single)[0]);
-                const target = (means[0] + means[1] + means[2]) / 3;
-                singles.forEach((single, ch) => {
-                    single.convertTo(single, -1, target / Math.max(1, means[ch]), 0);
-                    wbChannels.set(ch, single);
-                    single.delete();
-                });
-                cv.merge(wbChannels, warped);
-                wbChannels.delete();
-                cv.cvtColor(warped, warped, cv.COLOR_RGB2RGBA, 0);
-            } catch (_) {}
+                imageFilters.whiteBalance(cv, warped);
+            } catch (err) {
+                console.warn('白平衡失敗', err);
+            }
         }
 
         // -------- Step 3b: shadow removal (background estimation) --------
         if (filters.shadow) {
-            let workRGB = null;
             try {
-                workRGB = matPool.borrow(warped.rows, warped.cols, cv.CV_8UC3);
-                cv.cvtColor(warped, workRGB, cv.COLOR_RGBA2RGB, 0);
-                const bgChannels = new cv.MatVector();
-                cv.split(workRGB, bgChannels);
-                const shortSide = Math.min(warped.cols, warped.rows);
-                let kSize = Math.max(15, Math.floor(shortSide / 40));
-                if (kSize % 2 === 0) kSize += 1;
-                const morphK = cv.Mat.ones(kSize, kSize, cv.CV_8U);
-                const background = new cv.MatVector();
-                for (let ch = 0; ch < 3; ch++) {
-                    const bg = new cv.Mat();
-                    const channel = bgChannels.get(ch);
-                    cv.morphologyEx(channel, bg, cv.MORPH_CLOSE, morphK);
-                    channel.delete();
-                    cv.GaussianBlur(bg, bg, new cv.Size(0, 0), shortSide / 40, shortSide / 40);
-                    background.push_back(bg);
-                    bg.delete();
-                }
-                morphK.delete();
-                const normalized = new cv.MatVector();
-                for (let ch = 0; ch < 3; ch++) {
-                    const fgF = new cv.Mat();
-                    const bgF = new cv.Mat();
-                    const fg = bgChannels.get(ch);
-                    const bg = background.get(ch);
-                    fg.convertTo(fgF, cv.CV_32F);
-                    bg.convertTo(bgF, cv.CV_32F);
-                    fg.delete();
-                    bg.delete();
-                    bgF.convertTo(bgF, cv.CV_32F, 1, 1);
-                    const divMat = new cv.Mat();
-                    cv.divide(fgF, bgF, divMat, 255, -1);
-                    const out = new cv.Mat();
-                    divMat.convertTo(out, cv.CV_8U);
-                    normalized.push_back(out);
-                    fgF.delete();
-                    bgF.delete();
-                    divMat.delete();
-                    out.delete();
-                }
-                cv.merge(normalized, workRGB);
-                cv.cvtColor(workRGB, warped, cv.COLOR_RGB2RGBA, 0);
-                bgChannels.delete();
-                background.delete();
-                normalized.delete();
-            } catch (_) {} finally {
-                matPool.release(workRGB);
+                imageFilters.removeShadow(cv, warped);
+            } catch (err) {
+                console.warn('陰影校正失敗', err);
             }
         }
 
@@ -313,7 +259,8 @@ async function processImage(payload) {
             cv.cvtColor(grayMat, finalResult, cv.COLOR_GRAY2RGBA, 0);
         }
 
-        // -------- Step 8: 輸出 --------
+        // -------- Step 8: 圓角補白、輸出 --------
+        if (cornerRadii) imageFilters.fillRoundedCorners(finalResult, cornerRadii);
         // 直接把 finalResult.data 包成 ImageData 再放到 OffscreenCanvas
         const outW = finalResult.cols;
         const outH = finalResult.rows;
