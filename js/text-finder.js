@@ -8,8 +8,11 @@ const MIN_EDGE = 22;           // 邊緣至少要有的明暗差，濾掉紙張�
 const MAX_LETTER_GAP = 0.8;    // 字距超過字高的 80% 就分成兩段，例如「姓名　王小明」
 const MAX_LETTER_SIZE = 0.16;  // 比短邊的 16% 還高的不是文字（照片、色塊、外框）
 
-function median(values) {
-    return [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)] || 0;
+// 多數文字的高度。依筆畫面積加權，紙上再多小髒點也不會把結果拉低
+function typicalHeight(items) {
+    const sorted = [...items].sort((a, b) => a.h - b.h);
+    let remaining = sorted.reduce((sum, item) => sum + item.ink, 0) / 2;
+    return sorted.find(item => (remaining -= item.ink) <= 0)?.h ?? 0;
 }
 
 function findLetters(cv, image, scale) {
@@ -66,11 +69,11 @@ function findLetters(cv, image, scale) {
             const [x, y, w, h, area] = stats.data32S.subarray(i * 5, i * 5 + 5);
             // 粗體字會黏成長長一條，所以只有長寬都太大的才不是文字
             if (Math.max(w, h) < 5 || Math.min(w, h) > maxSize || area < 10) continue;
-            letters.push({ x, y, w, h, density: area / (w * h) });
+            letters.push({ x, y, w, h, ink: area });
         }
         // 大而空的是色塊的外框，不是大字：大字的筆畫會佔掉不少面積
-        const typical = median(letters.map(letter => letter.h));
-        return letters.filter(({ w, h, density }) => Math.min(w, h) < typical * 2 || density > 0.2);
+        const typical = typicalHeight(letters);
+        return letters.filter(({ w, h, ink }) => Math.min(w, h) < typical * 2 || ink > w * h * 0.2);
     } finally {
         mats.forEach(mat => mat.delete());
     }
@@ -78,7 +81,7 @@ function findLetters(cv, image, scale) {
 
 // 把同一行的字合併。先當成橫書處理；直書時由呼叫端把 x、y 對調
 function groupIntoLines(letters) {
-    const typical = median(letters.map(letter => letter.h));
+    const typical = typicalHeight(letters);
     // 「一」和「-」很扁，字的大小要看寬度
     const sizeOf = ({ w, h }) => Math.max(h, Math.min(w, typical));
     const sorted = letters.map((letter, index) => ({ ...letter, index, size: sizeOf(letter) })).sort((a, b) => a.x - b.x);
@@ -115,7 +118,7 @@ function groupIntoLines(letters) {
         const key = root(i);
         const line = lines.get(key);
         if (!line) {
-            lines.set(key, { ...letter, letters: 1 });
+            lines.set(key, { ...letter, letters: 1, largest: Math.max(letter.w, letter.h) });
             return;
         }
         const right = Math.max(line.x + line.w, letter.x + letter.w), bottom = Math.max(line.y + line.h, letter.y + letter.h);
@@ -124,6 +127,8 @@ function groupIntoLines(letters) {
         line.w = right - line.x;
         line.h = bottom - line.y;
         line.letters++;
+        line.ink += letter.ink;
+        line.largest = Math.max(line.largest, letter.w, letter.h);
     });
     return { lines: [...lines.values()], nearest };
 }
@@ -144,9 +149,10 @@ export function findTextRegions(cv, image) {
     const width = (isVertical ? naturalHeight : naturalWidth) * scale;
     const height = (isVertical ? naturalWidth : naturalHeight) * scale;
     const touchesEdge = ({ x, y, w, h }) => x <= 2 || y <= 2 || x + w >= width - 2 || y + h >= height - 2;
-    const typical = median(lines.map(line => line.h));
+    const typical = typicalHeight(lines);
     return lines
         .filter(line => line.h <= typical * 6) // 遠比其他文字高的是色塊或圖案
+        .filter(line => line.largest >= typical * 0.4) // 整行都是小點，是髒點不是文字
         .filter(line => line.h >= 7 && (line.letters > 1 || line.w >= 7))
         .filter(line => line.letters > 1 || !touchesEdge(line)) // 圓角或裁切邊緣的殘影
         .map((line) => {
