@@ -9,6 +9,8 @@ import { supportsCanvasFilter, isNeutralFilter, renderFiltered } from './preview
 import { renderTonePreview } from './tone-preview.js';
 import { estimateBlurSigma } from './sharpness.js';
 import { createBackNavigation } from './navigation.js';
+import { createEmptyMarkup, getWatermarkLabel, hasMarkup } from './markup.js';
+import { createMarkupEditor } from './markup-editor.js';
 
 export function initScannerApp() {
     // ==========================================
@@ -310,13 +312,16 @@ export function initScannerApp() {
     }
 
     function hasOpenPanel() {
-        return pdfPreviewModal.style.display === 'block'
+        return markupEditor.isOpen()
+            || pdfPreviewModal.style.display === 'block'
             || document.getElementById('resultImage').classList.contains('is-zoomed')
             || floatingControls.classList.contains('visible');
     }
 
     function goHome() {
         cancelProcessing();
+        cleanResult = null; // 沒有遮蓋的版本不要留著
+        resultMarkup = createEmptyMarkup();
         showView('home');
         window.scrollTo({ top: 0, behavior: 'smooth' });
     }
@@ -326,9 +331,48 @@ export function initScannerApp() {
         window.scrollTo({ top: 0, behavior: 'smooth' });
     }
 
+    // ---------- 遮蓋個資 / 浮水印 ----------
+    // 保留沒有加註的結果，之後才能修改或移除；只存在記憶體裡
+    let cleanResult = null; // { dataUrl, size }
+    let resultMarkup = createEmptyMarkup();
+    const markupEditor = createMarkupEditor({
+        onToggle: () => syncBackNavigation(),
+        onApply: async ({ markup, blob }) => {
+            const dataUrl = blob ? await blobToDataURL(blob) : cleanResult.dataUrl;
+            resultMarkup = markup;
+            document.getElementById('resultImage').src = dataUrl;
+            setResultSize(blob ? blob.size : cleanResult.size);
+            resultSaved = false;
+            updateMarkupInfo();
+        }
+    });
+    for (const [id, mode] of [['redactBtn', 'redact'], ['watermarkBtn', 'watermark']]) {
+        document.getElementById(id).addEventListener('click', () => {
+            markupEditor.open(mode, cleanResult.dataUrl, resultMarkup).catch((err) => {
+                console.error('無法開啟編輯畫面', err);
+                alert('無法開啟編輯畫面，請再試一次。');
+            });
+        });
+    }
+
+    // wasCleared：重新裁切後位置已經不同，遮蓋和浮水印不能沿用，一定要讓使用者知道
+    function updateMarkupInfo(wasCleared = false) {
+        const info = document.getElementById('resultMarkupInfo');
+        const applied = [];
+        if (resultMarkup.boxes.length) applied.push(`⬛ 已遮蓋 ${resultMarkup.boxes.length} 處`);
+        const label = getWatermarkLabel(resultMarkup.watermark);
+        if (label) applied.push(`💧 浮水印：${label}`);
+        info.textContent = wasCleared
+            ? '⚠️ 重新裁切後，之前的遮蓋和浮水印已經清除，需要的話請重新加上。'
+            : applied.join('　');
+        info.className = `source-quality-note ${wasCleared ? 'warning' : 'ok'}`;
+        info.style.display = info.textContent ? 'block' : 'none';
+    }
+
     const syncBackNavigation = createBackNavigation({
         getDepth: () => ({ home: 0, editor: 1, result: 2 })[currentView()] + (hasOpenPanel() ? 1 : 0),
         goBack: () => {
+            if (markupEditor.isOpen()) return markupEditor.requestClose();
             if (closeTopPanel()) return true;
             if (currentView() === 'result') {
                 backToEditor();
@@ -341,7 +385,9 @@ export function initScannerApp() {
     });
 
     document.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape') closeTopPanel();
+        if (e.key !== 'Escape' || e.isComposing) return; // 輸入法選字時的 Esc 不算
+        if (markupEditor.isOpen()) markupEditor.requestClose();
+        else closeTopPanel();
     });
 
     // 可以分享哪些檔案；有些瀏覽器有分享功能，但不支援分享檔案。
@@ -1101,11 +1147,13 @@ export function initScannerApp() {
 
     // 支援從剪貼簿貼上照片
     window.addEventListener('paste', (e) => {
+        if (markupEditor.isOpen()) return; // 正在輸入浮水印文字
         const items = (e.clipboardData || window.clipboardData).items;
         for (let i = 0; i < items.length; i++) {
             if (items[i].kind === 'file' && items[i].type.startsWith('image/')) {
                 const file = items[i].getAsFile();
                 if (!confirmReplaceByPaste()) break;
+                resultMarkup = createEmptyMarkup(); // 換成另一份文件，不需要提醒遮蓋已清除
                 handleFileSelect({ target: { files: [file], value: '' } }); // 模擬 input change 事件
                 break; // 找到第一張圖片就停止並處理
             }
@@ -1877,15 +1925,20 @@ export function initScannerApp() {
         });
     }
 
+    function setResultSize(bytes) {
+        document.getElementById('resultSize').textContent =
+            typeof bytes === 'number' ? `| 💾 檔案大小：${formatBytes(bytes)}` : '';
+    }
+
     function showResultCard(imageSrc, finalW, finalH, blobSize) {
         document.getElementById('resultImage').src = imageSrc;
         document.getElementById('resultResolution').textContent = `📐 圖片尺寸：${finalW} x ${finalH} 像素`;
-        if (typeof blobSize === 'number') {
-            document.getElementById('resultSize').textContent = `| 💾 檔案大小：${formatBytes(blobSize)}`;
-        } else {
-            document.getElementById('resultSize').textContent = '';
-        }
+        setResultSize(blobSize);
         resultSaved = false; // 每次新的裁切結果都重置保存狀態
+        const markupCleared = hasMarkup(resultMarkup);
+        cleanResult = { dataUrl: imageSrc, size: blobSize };
+        resultMarkup = createEmptyMarkup();
+        updateMarkupInfo(markupCleared);
         showView('result');
         updateQualityCheckNotice();
         // 先載入 PDF 套件：分享必須緊接在使用者點按之後，等下載會被瀏覽器拒絕
@@ -2229,7 +2282,7 @@ export function initScannerApp() {
         fetch(dataUrl)
             .then(res => res.blob())
             .then(blob => {
-                document.getElementById('resultSize').textContent = `| 💾 檔案大小：${formatBytes(blob.size)}`;
+                setResultSize(blob.size);
                 downloadBlob(blob, 'id_card_processed.jpg');
                 resultSaved = true;
             });
