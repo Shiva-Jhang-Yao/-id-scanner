@@ -95,8 +95,8 @@ export async function download(page, action) {
     return file;
 }
 
-// 在遮蓋畫面上拖曳；座標是影像的 0~1 比例，可以超出影像
-export async function dragOnMarkup(page, from, to) {
+// 影像在遮蓋畫面上的位置（未放大時）；回傳把 0~1 比例換成畫面座標的函式
+async function markupPosition(page) {
     await expect(page.locator('#markupPanel')).toBeVisible();
     const area = await page.evaluate(() => {
         const margin = 30; // 與 markup-editor.js 的 STAGE_MARGIN 相同
@@ -106,7 +106,19 @@ export async function dragOnMarkup(page, from, to) {
         const width = naturalWidth * scale, height = naturalHeight * scale;
         return { x: stage.left + (stage.width - width) / 2, y: stage.top + (stage.height - height) / 2, width, height };
     });
-    const at = ([x, y]) => [area.x + x * area.width, area.y + y * area.height];
+    return ([x, y]) => [area.x + x * area.width, area.y + y * area.height];
+}
+
+// 點一下；先等 App 找出文字的位置
+export async function tapOnMarkup(page, point) {
+    const at = await markupPosition(page);
+    await expect(page.locator('#markupStage')).toHaveAttribute('data-text-regions', /\d/);
+    await page.mouse.click(...at(point));
+}
+
+// 拖曳；座標是影像的 0~1 比例，可以超出影像
+export async function dragOnMarkup(page, from, to) {
+    const at = await markupPosition(page);
     await page.mouse.move(...at(from));
     await page.mouse.down();
     await page.mouse.move(...at(to), { steps: 5 });
