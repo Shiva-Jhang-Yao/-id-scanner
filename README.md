@@ -11,11 +11,11 @@
 - **🔒 絕對隱私**：所有影像處理都在你手機的瀏覽器完成，照片從未離開裝置。
 - **📷 一鍵拍攝到 PDF**：拍照 → 自動抓邊 → 微調 → 匯出 JPG / PDF，三步搞定。
 - **🧠 多演算法邊界偵測**：內建四種模式，一鍵切換：
-  - **自動**：三種演算法同時跑，依「四角接近直角、對邊長度對稱、面積合理」打分，擇優套用
+  - **自動**：三種演算法一起找候選框，沿四邊精修後，檢查內外是否真的有明暗或顏色落差，挑出最外層的紙邊（圓角證件也適用）
   - **直邊 (Canny + Hough)**：適合證件、名片等邊界筆直的文件
   - **外框 (Canny + 輪廓)**：適合背景乾淨、外框明顯的情境
   - **雜訊多 (RANSAC 直線擬合)**：適合背景複雜、光影多的情境
-- **🎯 兩段式選點 + 磁性吸附**：第一次點只選取（避免不小心推歪），再點才拖曳；放開時用局部 Canny + Hough 交點做次像素精修。
+- **🎯 兩段式選點 + 磁性吸附**：第一次點只選取（避免不小心推歪），再點才拖曳；放開時沿兩側的紙邊精修並求交點。
 - **🌗 專業級影像後處理**：
   - 陰影 / 光場校正（morphology background + 除法）
   - Gray-world 自動白平衡
@@ -93,6 +93,7 @@ Service Worker 有版本號機制，你更新程式碼時只要改 `sw.js` 裡�
    ├─ sharpness.js             # 模糊程度估計
    ├─ state.js / ui.js
    ├─ detection/
+   │  ├─ document-detector.js  # 文件邊界偵測：找候選框、精修四邊、挑出紙邊
    │  └─ opencv.js             # OpenCV 相關 helper
    └─ workers/
       └─ opencv-worker.js      # Web Worker：warp + enhance pipeline
@@ -118,7 +119,7 @@ Service Worker 有版本號機制，你更新程式碼時只要改 `sw.js` 裡�
 - [ ] Tesseract.js OCR「複製文字」按鈕
 - [ ] 多頁模式頂端 toggle：拍完自動加入、免每次按「加入多頁」
 - [ ] 文字自動轉正（依水平線角度統計）
-- [ ] 純函式（scoreQuad / pickBorderLines）加單元測試
+- [ ] 純函式（document-detector.js / aspect-ratio.js）加單元測試
 
 ---
 

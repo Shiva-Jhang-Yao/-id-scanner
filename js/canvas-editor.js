@@ -3,7 +3,8 @@ import { waitForPaint, setStatusPanel, hideStatusPanel } from './ui.js';
 import { prepareImageFile } from './image-loader.js';
 import { getJsPdfConstructor, loadImageFromDataUrl, isCardShaped, createCardSheetPdf } from './pdf-export.js';
 import { detectAspectRatio } from './aspect-ratio.js';
-import { disposeCvResources, createDetectionMatFromImage } from './detection/opencv.js';
+import { disposeCvResources } from './detection/opencv.js';
+import { detectDocument, snapCorner } from './detection/document-detector.js';
 import { supportsCanvasFilter, isNeutralFilter, renderFiltered } from './preview-filter.js';
 import { estimateBlurSigma } from './sharpness.js';
 
@@ -118,6 +119,7 @@ export function initScannerApp() {
                     finishImageAnalysisStatus('已依所選演算法重新定位邊界。');
                     showAlgoChip(algo);
                 } else {
+                    hideAlgoChip(); // 角點仍是先前的結果，別讓人以為是這個演算法找到的
                     finishImageAnalysisStatus('該演算法在此照片上找不到明顯邊界，可以試試其他演算法或手動調整。');
                 }
             });
@@ -1041,17 +1043,6 @@ export function initScannerApp() {
         return Math.max(min, Math.min(max, value));
     }
 
-    function orderQuadrilateral(quad) {
-        const sums = quad.map(p => p.x + p.y);
-        const diffs = quad.map(p => p.x - p.y);
-        return [
-            quad[sums.indexOf(Math.min(...sums))],
-            quad[diffs.indexOf(Math.max(...diffs))],
-            quad[sums.indexOf(Math.max(...sums))],
-            quad[diffs.indexOf(Math.min(...diffs))]
-        ];
-    }
-
     function isUsableQuad(quad) {
         if (!quad || quad.length !== 4) return false;
         if (quad.some(p => !Number.isFinite(p.x) || !Number.isFinite(p.y))) return false;
@@ -1077,92 +1068,8 @@ export function initScannerApp() {
         return 800;
     }
 
-    // 自適應 Canny 閾值：以灰階中位數近似的方式決定 low/high，適應不同光線
-    function computeAdaptiveCannyThresholds(grayMat, sigma = 0.33) {
-        try {
-            const meanScalar = cv.mean(grayMat);
-            const m = meanScalar[0];
-            const lower = Math.max(0, Math.round((1 - sigma) * m));
-            const upper = Math.min(255, Math.round((1 + sigma) * m));
-            // 保證 upper > lower 至少 30
-            return { lower, upper: Math.max(upper, lower + 30) };
-        } catch (_) {
-            return { lower: 50, upper: 150 };
-        }
-    }
-
     // 建立三演算法共用的前置處理管線
-    // canny：指定邊緣門檻 { lower, upper }；不指定就依畫面亮度計算
-    function preprocessForDetection(canny = null) {
-        const targetSize = getDetectionTargetSize();
-        const detectionInput = createDetectionMatFromImage(cv, imageObj, targetSize);
-        const resized = detectionInput.mat;
-        const ratio = detectionInput.ratio;
-        const gray = new cv.Mat();
-        cv.cvtColor(resized, gray, cv.COLOR_RGBA2GRAY, 0);
-        const blur = new cv.Mat();
-        cv.GaussianBlur(gray, blur, new cv.Size(5, 5), 0, 0, cv.BORDER_DEFAULT);
-        const { lower, upper } = canny || computeAdaptiveCannyThresholds(blur);
-        const edged = new cv.Mat();
-        cv.Canny(blur, edged, lower, upper);
-        return {
-            resized, gray, blur, edged, ratio,
-            w: resized.cols, h: resized.rows,
-            cannyLow: lower, cannyHigh: upper
-        };
-    }
-
-    // 對四邊形品質打分 (0~1)：角度接近 90 度、對邊長度接近、面積夠大、頂點順序有效
-    function scoreQuad(quad, imgW, imgH) {
-        if (!quad || quad.length !== 4) return 0;
-        if (quad.some(p => !p || !Number.isFinite(p.x) || !Number.isFinite(p.y))) return 0;
-
-        const uniqueCount = new Set(quad.map(p => `${Math.round(p.x)},${Math.round(p.y)}`)).size;
-        if (uniqueCount < 4) return 0;
-
-        const area = getPolygonArea(quad);
-        const areaRatio = area / Math.max(1, imgW * imgH);
-        if (areaRatio < 0.03 || areaRatio > 0.98) return 0;
-
-        // 直角評分：四個內角接近 90° 越好
-        let angleScoreSum = 0;
-        for (let i = 0; i < 4; i++) {
-            const p0 = quad[(i + 3) % 4];
-            const p1 = quad[i];
-            const p2 = quad[(i + 1) % 4];
-            const v1x = p0.x - p1.x, v1y = p0.y - p1.y;
-            const v2x = p2.x - p1.x, v2y = p2.y - p1.y;
-            const denom = Math.hypot(v1x, v1y) * Math.hypot(v2x, v2y) + 1e-6;
-            const cos = (v1x * v2x + v1y * v2y) / denom;
-            const ang = Math.acos(Math.max(-1, Math.min(1, cos)));
-            angleScoreSum += 1 - Math.abs(ang - Math.PI / 2) / (Math.PI / 2);
-        }
-        const angleScore = Math.max(0, angleScoreSum / 4);
-
-        // 對邊對稱評分：上下邊長度接近、左右邊長度接近
-        const e01 = Math.hypot(quad[1].x - quad[0].x, quad[1].y - quad[0].y);
-        const e12 = Math.hypot(quad[2].x - quad[1].x, quad[2].y - quad[1].y);
-        const e23 = Math.hypot(quad[3].x - quad[2].x, quad[3].y - quad[2].y);
-        const e30 = Math.hypot(quad[0].x - quad[3].x, quad[0].y - quad[3].y);
-        const topBot = Math.min(e01, e23) / Math.max(1, Math.max(e01, e23));
-        const leftRight = Math.min(e12, e30) / Math.max(1, Math.max(e12, e30));
-        const symmetryScore = (topBot + leftRight) / 2;
-
-        const areaScore = Math.min(1, areaRatio / 0.6);
-
-        return angleScore * 0.45 + symmetryScore * 0.35 + areaScore * 0.20;
-    }
-
-    // 把小 canvas 座標的四邊形換算回原圖座標並排序
-    function mapQuadToImageSpace(quad, ratio) {
-        const mapped = quad.map(p => ({
-            x: clampNumber(p.x * ratio, 0, imageObj.width),
-            y: clampNumber(p.y * ratio, 0, imageObj.height)
-        }));
-        return orderQuadrilateral(mapped);
-    }
-
-    // 只呼叫用來把結果套用到 UI (不帶 ratio, 這裡的 quad 已經在原圖座標)
+    // quad 已經是原圖座標
     function applyDetectionResult(quad) {
         if (!isUsableQuad(quad)) return false;
         points = quad;
@@ -1174,480 +1081,35 @@ export function initScannerApp() {
         return true;
     }
 
-    // 兩條線段以直線延伸後的交點；平行則回傳 null
-    function intersectLines(a, b) {
-        const den = (a.x1 - a.x2) * (b.y1 - b.y2) - (a.y1 - a.y2) * (b.x1 - b.x2);
-        if (Math.abs(den) < 1e-6) return null;
-        const t = ((a.x1 - b.x1) * (b.y1 - b.y2) - (a.y1 - b.y1) * (b.x1 - b.x2)) / den;
-        return { x: a.x1 + t * (a.x2 - a.x1), y: a.y1 + t * (a.y2 - a.y1) };
-    }
-
-    // 進階選線：把每條線用「法線距原點的 rho」+ 角度分箱去重，長度加權後回傳最外側四條
-    function pickBorderLines(lines, imgW, imgH) {
-        if (!lines || lines.length < 4) return null;
-
-        // 給每條線加上長度與 rho / theta
-        const enriched = lines.map(s => {
-            const dx = s.x2 - s.x1;
-            const dy = s.y2 - s.y1;
-            const len = Math.hypot(dx, dy);
-            // 以中心平移座標，讓 rho 有意義
-            const cx = imgW / 2, cy = imgH / 2;
-            let theta = Math.atan2(dy, dx); // 線段方向
-            // 正規化至 [-PI/2, PI/2]
-            while (theta < -Math.PI / 2) theta += Math.PI;
-            while (theta > Math.PI / 2) theta -= Math.PI;
-            // 直線 normal form：nx*x + ny*y = c
-            const norm = Math.hypot(dx, dy) || 1;
-            // 法線方向要統一（水平線朝下、垂直線朝右），rho 才能分辨上下 / 左右。
-            // 否則梯形的左右邊傾斜方向相反時，rho 會同號而被當成同一條線
-            const isHoriz = Math.abs(theta) < Math.PI / 4;
-            const flip = (isHoriz ? dx : -dy) < 0 ? -1 : 1;
-            const nx = flip * -dy / norm;
-            const ny = flip * dx / norm;
-            const c = nx * (s.x1 - cx) + ny * (s.y1 - cy);
-            return { ...s, len, theta, rho: c, nx, ny };
-        });
-
-        // 分成水平群 (|theta| < 45°) 與垂直群
-        const horiz = enriched.filter(s => Math.abs(s.theta) < Math.PI / 4);
-        const vert = enriched.filter(s => Math.abs(s.theta) >= Math.PI / 4);
-        if (horiz.length < 2 || vert.length < 2) return null;
-
-        // 在同一群內對 rho 做 bucket 聚類（避免同一條實體邊被 Hough 拆成好幾段影響選外側）
-        const bucketByRho = (group, bucketSize) => {
-            const sorted = [...group].sort((a, b) => a.rho - b.rho);
-            const buckets = [];
-            for (const s of sorted) {
-                const last = buckets[buckets.length - 1];
-                if (last && Math.abs(s.rho - last.rho) < bucketSize) {
-                    // 用長度加權更新 rho / theta
-                    const newLen = last.len + s.len;
-                    last.rho = (last.rho * last.len + s.rho * s.len) / newLen;
-                    last.theta = (last.theta * last.len + s.theta * s.len) / newLen;
-                    last.len = newLen;
-                    last.lines.push(s);
-                    // 更新代表線段為長度加權的中線
-                } else {
-                    buckets.push({ rho: s.rho, theta: s.theta, len: s.len, lines: [s] });
-                }
-            }
-            return buckets;
-        };
-
-        const bucketPx = Math.max(6, Math.round(Math.min(imgW, imgH) * 0.02));
-        const hBuckets = bucketByRho(horiz, bucketPx);
-        const vBuckets = bucketByRho(vert, bucketPx);
-        if (hBuckets.length < 2 || vBuckets.length < 2) return null;
-
-        // 對每群，依 rho 排序後取最外側兩條；若同群數量多，僅選在其極端 25% 內、長度加權最重的線
-        const outerPair = (buckets) => {
-            buckets.sort((a, b) => a.rho - b.rho);
-            const min = buckets[0].rho, max = buckets[buckets.length - 1].rho;
-            const range = Math.max(1e-3, max - min);
-            const nearMin = buckets.filter(b => b.rho - min < range * 0.25);
-            const nearMax = buckets.filter(b => max - b.rho < range * 0.25);
-            nearMin.sort((a, b) => b.len - a.len);
-            nearMax.sort((a, b) => b.len - a.len);
-            return [nearMin[0], nearMax[0]];
-        };
-        const [top, bottom] = outerPair(hBuckets);
-        const [left, right] = outerPair(vBuckets);
-        if (!top || !bottom || !left || !right) return null;
-
-        // 將 bucket 還原為一條代表性線段 (取 bucket 內所有點的兩端)
-        const bucketToSegment = (b, isHoriz) => {
-            const pts = [];
-            for (const s of b.lines) {
-                pts.push({ x: s.x1, y: s.y1 });
-                pts.push({ x: s.x2, y: s.y2 });
-            }
-            if (isHoriz) {
-                pts.sort((a, b) => a.x - b.x);
-            } else {
-                pts.sort((a, b) => a.y - b.y);
-            }
-            const p1 = pts[0];
-            const p2 = pts[pts.length - 1];
-            return { x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y };
-        };
-
-        return {
-            top: bucketToSegment(top, true),
-            bottom: bucketToSegment(bottom, true),
-            left: bucketToSegment(left, false),
-            right: bucketToSegment(right, false)
-        };
-    }
-
-    function quadFromBorders(borders) {
-        const tl = intersectLines(borders.top, borders.left);
-        const tr = intersectLines(borders.top, borders.right);
-        const br = intersectLines(borders.bottom, borders.right);
-        const bl = intersectLines(borders.bottom, borders.left);
-        if (!tl || !tr || !br || !bl) return null;
-        return [tl, tr, br, bl];
-    }
-
-    // Canny + Hough：算出候選四邊形 (未套用)，回傳 { quad, score } 或 null
-    function computeByCannyHough(canny) {
-        if (!cvReady) return null;
-        let stage = null, morphKernel = null, lines = null;
-        try {
-            stage = preprocessForDetection(canny);
-            const { edged, w, h, ratio } = stage;
-            morphKernel = cv.Mat.ones(3, 3, cv.CV_8U);
-            cv.morphologyEx(edged, edged, cv.MORPH_CLOSE, morphKernel, new cv.Point(-1, -1), 1);
-
-            lines = new cv.Mat();
-            const minLen = Math.max(40, Math.min(w, h) * 0.18);
-            cv.HoughLinesP(edged, lines, 1, Math.PI / 180, 55, minLen, 30);
-
-            const segs = [];
-            for (let i = 0; i < lines.rows; i++) {
-                segs.push({
-                    x1: lines.data32S[i * 4],
-                    y1: lines.data32S[i * 4 + 1],
-                    x2: lines.data32S[i * 4 + 2],
-                    y2: lines.data32S[i * 4 + 3]
-                });
-            }
-            if (segs.length < 4) return null;
-
-            const borders = pickBorderLines(segs, w, h);
-            if (!borders) return null;
-            const quad = quadFromBorders(borders);
-            if (!quad) return null;
-
-            const imageQuad = mapQuadToImageSpace(quad, ratio);
-            const score = scoreQuad(imageQuad, imageObj.width, imageObj.height);
-            if (score <= 0) return null;
-            return { quad: imageQuad, score };
-        } catch (e) {
-            console.warn('Canny+Hough 偵測失敗', e);
-            return null;
-        } finally {
-            if (stage) disposeCvResources(stage.resized, stage.gray, stage.blur, stage.edged);
-            disposeCvResources(morphKernel, lines);
-        }
-    }
-
-    // 四邊形的每一條邊有多少比例真的壓在邊緣像素上 (3x3 鄰域)，回傳平均與最差的一邊
-    function measureEdgeSupport(quad, data, w, h) {
-        const sides = quad.map((p, i) => {
-            const q = quad[(i + 1) % 4];
-            const n = Math.max(1, Math.floor(Math.hypot(q.x - p.x, q.y - p.y) / 2));
-            let hits = 0;
-            for (let k = 0; k <= n; k++) {
-                const x = Math.round(p.x + (q.x - p.x) * k / n);
-                const y = Math.round(p.y + (q.y - p.y) * k / n);
-                if (x < 1 || y < 1 || x >= w - 1 || y >= h - 1) continue;
-                const o = y * w + x;
-                if (data[o] || data[o - 1] || data[o + 1]
-                    || data[o - w] || data[o - w - 1] || data[o - w + 1]
-                    || data[o + w] || data[o + w - 1] || data[o + w + 1]) hits++;
-            }
-            return hits / (n + 1);
-        });
-        return { mean: (sides[0] + sides[1] + sides[2] + sides[3]) / 4, min: Math.min(...sides) };
-    }
-
-    // RANSAC：算出候選四邊形 (未套用)
-    // 1. 逐條找出直線（只採計梯度方向與直線垂直的邊緣點，背景雜訊大多會被排除）
-    // 2. 水平 / 垂直線兩兩組成四邊形，挑四邊最貼合邊緣的一組
-    function computeByRansac(canny) {
-        if (!cvReady) return null;
-        let stage = null;
-        try {
-            stage = preprocessForDetection(canny);
-            const { edged, blur, w, h, ratio } = stage;
-            const data = edged.data;
-            const gray = blur.data;
-
-            // 先收集全部邊緣點再抽樣。Canny 的線只有 1px 寬，若用固定間距的網格取樣會整條漏掉
-            const edgePts = [];
-            for (let y = 1; y < h - 1; y++) {
-                for (let x = 1; x < w - 1; x++) {
-                    const o = y * w + x;
-                    if (!data[o]) continue;
-                    const gx = gray[o + 1] - gray[o - 1];
-                    const gy = gray[o + w] - gray[o - w];
-                    const mag = Math.hypot(gx, gy);
-                    if (mag > 0) edgePts.push({ x, y, gx: gx / mag, gy: gy / mag });
-                }
-            }
-            if (edgePts.length < 100) return null;
-            const stride = Math.max(1, edgePts.length / 6000);
-            let remaining = [];
-            for (let i = 0; i < edgePts.length; i += stride) remaining.push(edgePts[Math.floor(i)]);
-
-            const distThresh = Math.max(1.5, Math.min(w, h) * 0.003);
-            const minInliers = Math.max(12, Math.min(w, h) * 0.1 / stride);
-            const minGradDot = 0.92; // 梯度與法線夾角約 23° 以內
-            const maxLinesPerGroup = 6;
-            const horiz = [], vert = [];
-
-            for (let round = 0; round < 24; round++) {
-                const size = remaining.length;
-                if (size < minInliers) break;
-                if (horiz.length >= maxLinesPerGroup && vert.length >= maxLinesPerGroup) break;
-
-                let bestCount = 0, best = null, tested = 0;
-                for (let it = 0; it < 6000 && tested < 200; it++) {
-                    const p1 = remaining[Math.floor(Math.random() * size)];
-                    const p2 = remaining[Math.floor(Math.random() * size)];
-                    const dx = p2.x - p1.x, dy = p2.y - p1.y;
-                    const len = Math.hypot(dx, dy);
-                    if (len < 20) continue;
-                    const nx = -dy / len, ny = dx / len;
-                    if (Math.abs(nx * p1.gx + ny * p1.gy) < minGradDot) continue;
-                    if (Math.abs(nx * p2.gx + ny * p2.gy) < minGradDot) continue;
-                    tested++;
-                    const c = -(nx * p1.x + ny * p1.y);
-                    let count = 0;
-                    for (let m = 0; m < size; m++) {
-                        const p = remaining[m];
-                        if (Math.abs(nx * p.x + ny * p.y + c) < distThresh
-                            && Math.abs(nx * p.gx + ny * p.gy) > minGradDot) count++;
-                    }
-                    if (count > bestCount) { bestCount = count; best = { nx, ny, c }; }
-                }
-                if (!best || bestCount < minInliers) break;
-
-                // 用所有 inlier 做最小平方擬合，並從候選點移除，才能繼續找下一條
-                const inliers = [], rest = [];
-                for (const p of remaining) {
-                    const near = Math.abs(best.nx * p.x + best.ny * p.y + best.c) < distThresh
-                        && Math.abs(best.nx * p.gx + best.ny * p.gy) > minGradDot;
-                    (near ? inliers : rest).push(p);
-                }
-                remaining = rest;
-
-                let mx = 0, my = 0;
-                for (const p of inliers) { mx += p.x; my += p.y; }
-                mx /= inliers.length; my /= inliers.length;
-                let sxx = 0, sxy = 0, syy = 0;
-                for (const p of inliers) {
-                    const dxp = p.x - mx, dyp = p.y - my;
-                    sxx += dxp * dxp;
-                    sxy += dxp * dyp;
-                    syy += dyp * dyp;
-                }
-                const theta = 0.5 * Math.atan2(2 * sxy, sxx - syy);
-                const cosT = Math.cos(theta), sinT = Math.sin(theta);
-                const line = {
-                    x1: mx - cosT * 1000, y1: my - sinT * 1000,
-                    x2: mx + cosT * 1000, y2: my + sinT * 1000
-                };
-                // pos：直線通過影像中線的位置，用來分上下 / 左右
-                if (Math.abs(theta) < Math.PI / 4) {
-                    line.pos = my + (w / 2 - mx) * sinT / cosT;
-                    if (horiz.length < maxLinesPerGroup) horiz.push(line);
-                } else {
-                    line.pos = mx + (h / 2 - my) * cosT / sinT;
-                    if (vert.length < maxLinesPerGroup) vert.push(line);
-                }
-            }
-            if (horiz.length < 2 || vert.length < 2) return null;
-
-            horiz.sort((a, b) => a.pos - b.pos);
-            vert.sort((a, b) => a.pos - b.pos);
-            let best = null;
-            for (let t = 0; t < horiz.length - 1; t++) {
-                for (let b = t + 1; b < horiz.length; b++) {
-                    for (let l = 0; l < vert.length - 1; l++) {
-                        for (let r = l + 1; r < vert.length; r++) {
-                            const quad = quadFromBorders({
-                                top: horiz[t], bottom: horiz[b], left: vert[l], right: vert[r]
-                            });
-                            if (!quad) continue;
-                            const support = measureEdgeSupport(quad, data, w, h);
-                            if (support.min < 0.6) continue; // 有一邊沒貼到邊緣就不可信
-                            const imageQuad = mapQuadToImageSpace(quad, ratio);
-                            const shape = scoreQuad(imageQuad, imageObj.width, imageObj.height);
-                            if (shape <= 0) continue;
-                            const rank = shape * support.mean * support.mean;
-                            if (!best || rank > best.rank) {
-                                best = { quad: imageQuad, score: shape * support.mean, rank };
-                            }
-                        }
-                    }
-                }
-            }
-            return best && { quad: best.quad, score: best.score };
-        } catch (e) {
-            console.warn('RANSAC 偵測失敗', e);
-            return null;
-        } finally {
-            if (stage) disposeCvResources(stage.resized, stage.gray, stage.blur, stage.edged);
-        }
-    }
-
-    // Canny + 輪廓多邊形近似：把 autoDetectCornersLocal 內部改為回傳候選（不套用）
-    function computeByContour(canny) {
-        if (!cvReady) return null;
-        let stage = null, morphKernel = null, contours = null, hierarchy = null;
-        const sortableContours = [];
-        try {
-            stage = preprocessForDetection(canny);
-            const { edged, w, h, ratio } = stage;
-            morphKernel = cv.Mat.ones(5, 5, cv.CV_8U);
-            cv.morphologyEx(edged, edged, cv.MORPH_CLOSE, morphKernel, new cv.Point(-1, -1), 2);
-
-            contours = new cv.MatVector();
-            hierarchy = new cv.Mat();
-            cv.findContours(edged, contours, hierarchy, cv.RETR_LIST, cv.CHAIN_APPROX_SIMPLE);
-            const minArea = w * h * 0.02;
-
-            for (let i = 0; i < contours.size(); ++i) {
-                const cnt = contours.get(i);
-                const area = cv.contourArea(cnt);
-                if (area > minArea) sortableContours.push({ cnt, area });
-                else cnt.delete();
-            }
-            sortableContours.sort((a, b) => b.area - a.area);
-
-            let bestScore = 0;
-            let bestQuad = null;
-            for (let i = 0; i < Math.min(5, sortableContours.length); ++i) {
-                const cnt = sortableContours[i].cnt;
-                const peri = cv.arcLength(cnt, true);
-                for (const eps of [0.01, 0.02, 0.03, 0.04, 0.05]) {
-                    const approx = new cv.Mat();
-                    try {
-                        cv.approxPolyDP(cnt, approx, eps * peri, true);
-                        if (approx.rows === 4) {
-                            const smallQuad = [];
-                            for (let k = 0; k < 4; k++) {
-                                smallQuad.push({ x: approx.data32S[k * 2], y: approx.data32S[k * 2 + 1] });
-                            }
-                            const imageQuad = mapQuadToImageSpace(smallQuad, ratio);
-                            const score = scoreQuad(imageQuad, imageObj.width, imageObj.height);
-                            if (score > bestScore) {
-                                bestScore = score;
-                                bestQuad = imageQuad;
-                            }
-                        }
-                    } finally {
-                        approx.delete();
-                    }
-                }
-            }
-            if (!bestQuad || bestScore <= 0) return null;
-            return { quad: bestQuad, score: bestScore };
-        } catch (e) {
-            console.warn('輪廓偵測失敗', e);
-            return null;
-        } finally {
-            sortableContours.forEach(item => disposeCvResources(item.cnt));
-            if (stage) disposeCvResources(stage.resized, stage.gray, stage.blur, stage.edged);
-            disposeCvResources(morphKernel, contours, hierarchy);
-        }
-    }
-
-    // 比較四條邊的內外側亮度：1 = 四邊內側都較亮（紙張）、-1 = 都較暗（深色證件、文字區塊）、
-    // 0 = 不一致或沒有差別（表格框線、木紋、反光）
-    function getInnerContrast(quad) {
-        let stage = null;
-        try {
-            stage = preprocessForDetection();
-            const { blur, w, h, ratio } = stage;
-            const gray = blur.data;
-            const pts = quad.map(p => ({ x: p.x / ratio, y: p.y / ratio }));
-            const cx = (pts[0].x + pts[1].x + pts[2].x + pts[3].x) / 4;
-            const cy = (pts[0].y + pts[1].y + pts[2].y + pts[3].y) / 4;
-            const near = Math.max(3, Math.min(w, h) * 0.006);
-            const offsets = [near, near * 1.5, near * 2];
-            const at = (x, y) => gray[clampNumber(Math.round(y), 0, h - 1) * w + clampNumber(Math.round(x), 0, w - 1)];
-            const samples = 40;
-
-            const sides = pts.map((p, i) => {
-                const q = pts[(i + 1) % 4];
-                const len = Math.hypot(q.x - p.x, q.y - p.y) || 1;
-                let nx = -(q.y - p.y) / len, ny = (q.x - p.x) / len;
-                if (nx * (cx - p.x) + ny * (cy - p.y) < 0) { nx = -nx; ny = -ny; } // 法線朝內
-                let brighter = 0, total = 0;
-                for (let k = 0; k < samples; k++) {
-                    const t = 0.08 + 0.84 * k / (samples - 1); // 避開角落（證件有圓角）
-                    const x = p.x + (q.x - p.x) * t, y = p.y + (q.y - p.y) * t;
-                    const diff = offsets.reduce((sum, d) =>
-                        sum + at(x + nx * d, y + ny * d) - at(x - nx * d, y - ny * d), 0) / offsets.length;
-                    total += diff;
-                    if (diff > 0) brighter++;
-                }
-                return { mean: total / samples, brighter: brighter / samples };
-            });
-            if (sides.every(side => side.mean >= 2 && side.brighter >= 0.8)) return 1;
-            if (sides.every(side => side.mean <= -2 && side.brighter <= 0.2)) return -1;
-            return 0;
-        } finally {
-            if (stage) disposeCvResources(stage.resized, stage.gray, stage.blur, stage.edged);
-        }
-    }
-
-    const DETECTION_RUNNERS = {
-        'canny-hough': computeByCannyHough,
-        'canny-contour': computeByContour,
-        ransac: computeByRansac
+    const DETECTION_METHODS = {
+        auto: ['contour', 'line', 'ransac'],
+        'canny-hough': ['line'],
+        'canny-contour': ['contour'],
+        ransac: ['ransac']
     };
-    // 淺色桌面拍白紙時，依亮度算出的門檻會高到什麼都抓不到，這時才依序放寬重試
-    const RELAXED_CANNY = [{ lower: 20, upper: 60 }, { lower: 10, upper: 30 }];
 
-    // outer 是否把 inner 整個包住，而且明顯比較大
-    function enclosesQuad(outer, inner) {
-        if (getPolygonArea(outer) < getPolygonArea(inner) * 1.1) return false;
-        const cx = (outer[0].x + outer[2].x) / 2, cy = (outer[0].y + outer[2].y) / 2;
-        return outer.every((p, i) => {
-            const q = outer[(i + 1) % 4];
-            const side = pt => (q.x - p.x) * (pt.y - p.y) - (q.y - p.y) * (pt.x - p.x);
-            const inside = Math.sign(side({ x: cx, y: cy }));
-            return inner.every(pt => side(pt) * inside > 0);
-        });
-    }
-
-    // 依序執行指定的演算法，套用分數最高的結果
-    async function detectWith(names) {
+    // 依選單挑選的演算法偵測邊界並套用；找不到時回傳 false、不改動角點
+    async function runDetectionByAlgo(algo = getCurrentDetectionAlgo()) {
         if (!cvReady) return false;
         const source = imageObj.src;
         const pointsBefore = JSON.stringify(points);
-        // 偵測途中換了照片，或使用者已經自己動手調整，就不要再蓋掉
-        const isOutdated = () => imageObj.src !== source || JSON.stringify(points) !== pointsBefore;
-
-        // 內側不比外側亮的結果，可能只是紙上的表格或文字區塊。先留著，
-        // 放寬門檻找包住它的紙邊，找不到才用它
-        let held = null;
-        for (const canny of [null, ...RELAXED_CANNY]) {
-            const results = [];
-            for (const name of names) {
-                const res = DETECTION_RUNNERS[name](canny);
-                if (res) {
-                    const contrast = getInnerContrast(res.quad);
-                    const reliable = !canny || contrast !== 0; // 放寬門檻後雜訊變多，要求比較嚴
-                    if (reliable && (!held || enclosesQuad(res.quad, held.quad))) results.push({ ...res, name, contrast });
+        try {
+            const result = await detectDocument(cv, imageObj, {
+                targetHeight: getDetectionTargetSize(),
+                methods: DETECTION_METHODS[algo] || DETECTION_METHODS.auto,
+                pause: async () => {
+                    await new Promise(resolve => setTimeout(resolve, 0)); // 讓步，避免佔滿主緒
+                    // 偵測途中換了照片，或使用者已經自己動手調整，就不要再蓋掉
+                    return imageObj.src === source && JSON.stringify(points) === pointsBefore;
                 }
-                // 每個之間讓步一次，避免佔滿主緒
-                await new Promise(resolve => setTimeout(resolve, 0));
-                if (isOutdated()) return false;
-            }
-            if (!results.length) continue;
-            results.sort((a, b) => b.score - a.score);
-            held = results[0];
-            if (held.contrast === 1) break;
+            });
+            if (!result) return false;
+            console.log(`✅ 偵測選用 ${result.method}（分數 ${result.score.toFixed(2)}）`);
+            return applyDetectionResult(result.quad);
+        } catch (err) {
+            console.warn('邊界偵測失敗', err);
+            return false;
         }
-        if (!held) return false;
-        console.log(`✅ 偵測選用 ${held.name}（分數 ${held.score.toFixed(2)}）`);
-        return applyDetectionResult(held.quad);
-    }
-
-    // 自動：三個演算法都跑一次，挑分數最高的結果
-    function detectByAuto() {
-        return detectWith(Object.keys(DETECTION_RUNNERS));
-    }
-
-    // 根據下拉選單挑選的演算法執行偵測
-    async function runDetectionByAlgo(algo) {
-        if (!algo) algo = getCurrentDetectionAlgo();
-        return DETECTION_RUNNERS[algo] ? detectWith([algo]) : detectByAuto();
     }
 
     // 軟體濾鏡的整張預覽：先縮小再運算並快取，拖曳角點時不必每一幀重算
@@ -1949,82 +1411,20 @@ export function initScannerApp() {
         const percent = strengthMap[strengthValue] || 0.05;
         const cropR = Math.max(20, Math.floor(Math.max(imageObj.width, imageObj.height) * percent));
 
-        const offCanvas = document.getElementById('offscreenCanvas');
-        offCanvas.width = cropR * 2;
-        offCanvas.height = cropR * 2;
-        const offCtx = offCanvas.getContext('2d');
-        offCtx.drawImage(imageObj, pt.x - cropR, pt.y - cropR, cropR * 2, cropR * 2, 0, 0, cropR * 2, cropR * 2);
-
-        let src = null, gray = null, blur = null, edged = null, lines = null;
         try {
-            src = cv.imread('offscreenCanvas');
-            gray = new cv.Mat();
-            cv.cvtColor(src, gray, cv.COLOR_RGBA2GRAY, 0);
-            blur = new cv.Mat();
-            cv.GaussianBlur(gray, blur, new cv.Size(3, 3), 0);
-
-            const { lower, upper } = computeAdaptiveCannyThresholds(blur);
-            edged = new cv.Mat();
-            cv.Canny(blur, edged, lower, upper);
-
-            lines = new cv.Mat();
-            const minLen = Math.max(8, cropR * 0.3);
-            cv.HoughLinesP(edged, lines, 1, Math.PI / 180, 25, minLen, 10);
-            if (lines.rows < 2) return false;
-
-            // 收集所有線段
-            const segs = [];
-            for (let i = 0; i < lines.rows; i++) {
-                const x1 = lines.data32S[i * 4];
-                const y1 = lines.data32S[i * 4 + 1];
-                const x2 = lines.data32S[i * 4 + 2];
-                const y2 = lines.data32S[i * 4 + 3];
-                let theta = Math.atan2(y2 - y1, x2 - x1);
-                while (theta < -Math.PI / 2) theta += Math.PI;
-                while (theta > Math.PI / 2) theta -= Math.PI;
-                segs.push({ x1, y1, x2, y2, theta, len: Math.hypot(x2 - x1, y2 - y1) });
-            }
-            // 分成水平群與垂直群，取各群中最長線段
-            const hs = segs.filter(s => Math.abs(s.theta) < Math.PI / 4).sort((a, b) => b.len - a.len);
-            const vs = segs.filter(s => Math.abs(s.theta) >= Math.PI / 4).sort((a, b) => b.len - a.len);
-            if (!hs.length || !vs.length) return false;
-
-            const inter = intersectLines(hs[0], vs[0]);
-            if (!inter) return false;
-            // 限制交點必須在 crop 範圍內，避免亂跳
-            if (inter.x < 0 || inter.y < 0 || inter.x >= cropR * 2 || inter.y >= cropR * 2) return false;
-
-            // cornerSubPix 次像素精修
-            let cornersMat = null;
-            try {
-                cornersMat = cv.matFromArray(1, 1, cv.CV_32FC2, [inter.x, inter.y]);
-                const winSize = new cv.Size(5, 5);
-                const zeroZone = new cv.Size(-1, -1);
-                const criteria = new cv.TermCriteria(cv.TermCriteria_EPS | cv.TermCriteria_MAX_ITER, 20, 0.03);
-                cv.cornerSubPix(gray, cornersMat, winSize, zeroZone, criteria);
-                inter.x = cornersMat.data32F[0];
-                inter.y = cornersMat.data32F[1];
-            } catch (_) {
-                // 若不支援就沿用原本交點
-            } finally {
-                disposeCvResources(cornersMat);
-            }
-
-            const cx = cropR, cy = cropR;
-            const maxJump = cropR * 0.8; // 太遠就不信任
-            const dx = inter.x - cx;
-            const dy = inter.y - cy;
-            const jumpDist = Math.hypot(dx, dy);
-            if (jumpDist > maxJump) return false;
-            points[idx].x = clampNumber(pt.x + dx, 0, imageObj.width);
-            points[idx].y = clampNumber(pt.y + dy, 0, imageObj.height);
+            const snapped = snapCorner(cv, imageObj, points, idx, {
+                targetHeight: getDetectionTargetSize(),
+                maxMove: cropR
+            });
+            if (!snapped) return false;
+            const jumpDist = Math.hypot(snapped.x - pt.x, snapped.y - pt.y);
+            points[idx].x = clampNumber(snapped.x, 0, imageObj.width);
+            points[idx].y = clampNumber(snapped.y, 0, imageObj.height);
             drawCanvas();
             return jumpDist > cropR * 0.25;
         } catch (e) {
             console.warn("自動吸附失敗", e);
             return false;
-        } finally {
-            disposeCvResources(src, gray, blur, edged, lines);
         }
     }
 
