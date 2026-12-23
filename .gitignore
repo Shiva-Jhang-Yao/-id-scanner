@@ -21,3 +21,8 @@ runs/
 
 # Duplicate packaged model artifact; deploy model_web/ directly instead.
 model_web.zip
+
+# Automated tests
+node_modules/
+test-results/
+playwright-report/

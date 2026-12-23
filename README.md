@@ -63,6 +63,24 @@ python serve.py
 
 ---
 
+## ✅ 自動測試
+
+App 本身不需要安裝任何東西，只有執行測試時才需要 Node.js 22：
+
+```bash
+npm ci
+npx playwright install chromium   # 第一次執行時
+npm test                          # 全部測試
+npm run test:unit                 # 只跑單元測試，約 1 秒
+```
+
+- `tests/unit/`：檔名、比例、拼版尺寸、浮水印文字，以及版本號與離線快取清單是否一致
+- `tests/e2e/`：用 Chromium 實際操作 App，包含抓邊、裁切、遮蓋、匯出、分享、返回鍵、離線與更新
+
+測試照片都由程式即時畫出，專案裡沒有真實證件。每次開 PR 或更新 `main` 時，GitHub Actions 會自動執行。
+
+---
+
 ## 📤 部署到 GitHub Pages
 
 本專案是純靜態網站，不需要任何後端或建置步驟：
@@ -85,6 +103,7 @@ Service Worker 有版本號機制，你更新程式碼時只要改 `sw.js` 裡�
 ├─ icon.svg / icon-192.png / icon-512.png
 ├─ css/
 │  └─ styles.css
+├─ tests/                      # 自動測試（package.json、playwright.config.js 只供測試使用）
 ├─ vendor/                     # 第三方套件（檔名含版本號，升級時請換檔名並同步更新引用）
 │  ├─ opencv-4.8.0.js          # https://docs.opencv.org/4.8.0/opencv.js (Apache-2.0)
 │  └─ jspdf-2.5.1.umd.min.js   # npm jspdf@2.5.1 (MIT)
@@ -131,7 +150,6 @@ Service Worker 有版本號機制，你更新程式碼時只要改 `sw.js` 裡�
 - [ ] Tesseract.js OCR「複製文字」按鈕
 - [ ] 多頁模式頂端 toggle：拍完自動加入、免每次按「加入多頁」
 - [ ] 文字自動轉正（依水平線角度統計）
-- [ ] 純函式（document-detector.js / aspect-ratio.js）加單元測試
 
 ---
 
