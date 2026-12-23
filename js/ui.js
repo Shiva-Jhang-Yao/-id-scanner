@@ -19,6 +19,42 @@ export function hideStatusPanel(panel) {
     panel.setAttribute('aria-hidden', 'true');
 }
 
+// 讓使用者從幾個明確的選項挑一個（confirm 只有「確定 / 取消」，意思容易弄錯）。
+// choices: [{ value, label }]，第一個是主要按鈕。取消或關閉時回傳 null
+let closeOpenChoice = null;
+export function askChoice(message, choices) {
+    const dialog = document.getElementById('choiceDialog');
+    if (!dialog.showModal) { // 舊瀏覽器
+        return Promise.resolve(window.confirm(`${message}\n\n確定：${choices[0].label}\n取消：${choices[1].label}`)
+            ? choices[0].value : choices[1].value);
+    }
+    closeChoice();
+    return new Promise((resolve) => {
+        const finish = (value) => {
+            if (closeOpenChoice !== cancel) return;
+            closeOpenChoice = null;
+            resolve(value); // 緊接在點按之後，之後才能開啟相機
+            dialog.close();
+        };
+        const cancel = () => finish(null);
+        closeOpenChoice = cancel;
+        document.getElementById('choiceMessage').textContent = message;
+        document.getElementById('choiceButtons').replaceChildren(...[...choices, { value: null, label: '取消' }].map(({ value, label }, i) => {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.textContent = label;
+            button.className = i === 0 ? 'button-primary' : 'button-muted';
+            button.addEventListener('click', () => finish(value));
+            return button;
+        }));
+        dialog.onclose = () => { if (!dialog.open) cancel(); }; // Esc 或手機返回鍵
+        dialog.showModal();
+    });
+}
+export function closeChoice() {
+    closeOpenChoice?.();
+}
+
 const UPDATE_CHECK_INTERVAL_MS = 60 * 60 * 1000;
 
 // 註冊 Service Worker；新版下載完成、等待啟用時呼叫 onUpdateReady(applyUpdate)。
