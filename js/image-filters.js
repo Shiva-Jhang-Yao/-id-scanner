@@ -169,6 +169,11 @@
         });
     }
 
+    // 補白從離圓心多遠開始；往內多蓋一點，遮住交界的混色
+    function cornerFillEdge(radius) {
+        return radius - Math.max(1.5, radius * 0.03);
+    }
+
     // 把圓角外側塗成白色，邊緣做一個像素的漸層避免鋸齒。直接修改傳入的 RGBA Mat
     function fillRoundedCorners(mat, radii) {
         const { data, cols, rows } = mat;
@@ -176,7 +181,7 @@
             if (!radius) return;
             const right = index === 1 || index === 2;
             const bottom = index >= 2;
-            const edge = radius - Math.max(1.5, radius * 0.03); // 往內多蓋一點，遮住交界的混色
+            const edge = cornerFillEdge(radius);
             const size = Math.ceil(radius);
             for (let v = 0; v < size; v++) {
                 for (let u = 0; u < size; u++) {
@@ -190,5 +195,122 @@
         });
     }
 
-    globalThis.imageFilters = { whiteBalance, removeShadow, findRoundedCorners, fillRoundedCorners };
+    // ---------- 邊緣細線 ----------
+
+    const MIN_LINE_STEP = 10; // 細線與卡片至少要差這麼多
+
+    // color 是否介於紙張與桌面兩色之間；邊界上的像素常是兩者的混色
+    function isBlendOf(color, paper, desk) {
+        const span = desk.map((v, i) => v - paper[i]);
+        const lengthSq = span.reduce((sum, v) => sum + v * v, 0);
+        if (!lengthSq) return false;
+        const t = color.reduce((sum, v, i) => sum + (v - paper[i]) * span[i], 0) / lengthSq;
+        if (t < 0.15 || t > 1.5) return false; // 陰影會比桌面再深一些
+        const mixed = paper.map((v, i) => v + span[i] * t);
+        return colorDistance(color, mixed) < Math.max(6, colorDistance(color, paper) * 0.35);
+    }
+
+    // 圓角補白的弧線與實際紙邊差一點點時，內側會留下一道桌面色的弧線；用再往內的紙張顏色補上
+    function removeCornerLines(image, radii, bandWidth) {
+        const { data, cols, rows } = image;
+        radii.forEach((radius, index) => {
+            if (!radius) return;
+            const right = index === 1 || index === 2;
+            const bottom = index >= 2;
+            const at = (u, v, size) => patchColor(image, right ? cols - 1 - u : u, bottom ? rows - 1 - v : v, size);
+            const desk = at(2, 2, 1);
+            if (!desk) return;
+            const edge = cornerFillEdge(radius);
+            const paperDistance = edge - bandWidth - 2;
+            for (let v = 0; v < radius; v++) {
+                for (let u = 0; u < radius; u++) {
+                    const du = radius - u - 0.5, dv = radius - v - 0.5;
+                    const distance = Math.hypot(du, dv);
+                    if (distance < edge - bandWidth || distance > edge + 1) continue;
+                    const scale = paperDistance / distance;
+                    const paper = at(radius - du * scale - 0.5, radius - dv * scale - 0.5, 1);
+                    const color = at(u, v, 0);
+                    if (!paper || colorDistance(color, paper) < MIN_LINE_STEP || !isBlendOf(color, paper, desk)) continue;
+                    const i = ((bottom ? rows - 1 - v : v) * cols + (right ? cols - 1 - u : u)) * 4;
+                    for (let ch = 0; ch < 3; ch++) data[i + ch] = paper[ch];
+                }
+            }
+        });
+    }
+
+    // 裁切框比紙邊大一點點時，邊緣會露出一條桌面或陰影的細線；用旁邊紙張的顏色補上。
+    // 只處理從邊緣開始、很薄、而且顏色像裁切框外側的部分，避免改到證件的內容。
+    // transform 是原圖 → 裁切結果的透視矩陣，radii 是 findRoundedCorners 的結果。直接修改傳入的 RGBA Mat
+    function removeEdgeLines(cv, warped, source, transform, radii) {
+        const inverse = new cv.Mat();
+        cv.invert(transform, inverse);
+        const m = Array.from(inverse.data64F);
+        inverse.delete();
+
+        const image = { data: warped.data, cols: warped.cols, rows: warped.rows };
+        const photo = { data: source.data, cols: source.cols, rows: source.rows };
+        const { data, cols, rows } = image;
+        const shortSide = Math.min(cols, rows);
+        const maxDepth = Math.max(4, Math.round(shortSide * 0.008));
+        removeCornerLines(image, radii, maxDepth);
+
+        const outsideColor = (x, y) => {
+            const w = m[6] * x + m[7] * y + m[8];
+            return patchColor(photo, (m[0] * x + m[1] * y + m[2]) / w, (m[3] * x + m[4] * y + m[5]) / w, 0);
+        };
+
+        // [邊長, (沿邊位置, 離邊距離) → 座標]
+        const sides = [
+            [cols, (i, d) => [i, d]],
+            [cols, (i, d) => [i, rows - 1 - d]],
+            [rows, (i, d) => [d, i]],
+            [rows, (i, d) => [cols - 1 - d, i]]
+        ];
+        for (const [length, locate] of sides) {
+            const color = (i, d) => patchColor(image, ...locate(i, d), 0);
+
+            // 每個位置的細線厚度；0 = 沒有細線
+            const depths = new Uint16Array(length);
+            for (let i = 0; i < length; i++) {
+                const inner = patchColor(image, ...locate(Math.max(1, Math.min(length - 2, i)), maxDepth + 3), 1);
+                const border = color(i, 0);
+                if (!inner) continue;
+                const step = colorDistance(border, inner);
+                if (step < MIN_LINE_STEP) continue;
+                const looksOutside = [2, 3, 4].some(d => {
+                    const outside = outsideColor(...locate(i, -d));
+                    return outside && isBlendOf(border, inner, outside);
+                });
+                if (!looksOutside) continue;
+                const limit = Math.max(MIN_LINE_STEP, step * 0.25);
+                let depth = 1;
+                while (depth <= maxDepth && colorDistance(color(i, depth), inner) > limit) depth++;
+                if (depth <= maxDepth) depths[i] = depth;
+            }
+
+            // 細線是連續的；附近多數位置都有才處理，單獨幾點可能是內容或雜訊。
+            // 厚度至少取附近的平均，漏掉的位置也一起補，邊緣才不會斷斷續續
+            const reach = Math.max(4, Math.round(shortSide * 0.015));
+            const counts = new Uint32Array(length + 1);
+            const sums = new Uint32Array(length + 1);
+            for (let i = 0; i < length; i++) {
+                counts[i + 1] = counts[i] + (depths[i] ? 1 : 0);
+                sums[i + 1] = sums[i] + depths[i];
+            }
+            for (let i = 0; i < length; i++) {
+                const from = Math.max(0, i - reach), to = Math.min(length, i + reach + 1);
+                const count = counts[to] - counts[from];
+                if (count < (to - from) * (depths[i] ? 0.5 : 0.7)) continue;
+                const depth = Math.max(depths[i], Math.round((sums[to] - sums[from]) / count));
+                const [sx, sy] = locate(i, depth + 1); // 多跳過一個像素，避開交界的混色
+                const start = (sy * cols + sx) * 4;
+                for (let d = 0; d <= depth; d++) {
+                    const [x, y] = locate(i, d);
+                    data.copyWithin((y * cols + x) * 4, start, start + 3);
+                }
+            }
+        }
+    }
+
+    globalThis.imageFilters = { whiteBalance, removeShadow, findRoundedCorners, fillRoundedCorners, removeEdgeLines };
 })();
