@@ -635,6 +635,32 @@ body.canvas-pointer-active #detectionAlgo {
     gap: 8px;
     margin-top: 15px;
 }
+/* 檔名欄位：橫跨兩欄 */
+.file-name {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.9rem;
+    font-weight: 600;
+}
+.file-name span { flex: none; }
+.file-name input {
+    flex: 1;
+    min-width: 0;
+    min-height: 44px;
+    box-sizing: border-box;
+    padding: 8px 10px;
+    font-size: 16px; /* 小於 16px 時 iPhone 會自動放大整頁 */
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    background: var(--input-bg);
+    color: var(--text-main);
+}
+.file-name-suffix {
+    color: var(--text-muted);
+    font-weight: normal;
+}
 .result-action {
     padding: 12px 10px;
     font-size: 0.9rem;
