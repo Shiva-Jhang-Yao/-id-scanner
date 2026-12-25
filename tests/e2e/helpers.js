@@ -97,6 +97,12 @@ export function readRegion(page, src, [left, top, right, bottom]) {
     }, { src, left, top, right, bottom });
 }
 
+// 在結果頁選好格式再儲存
+export async function saveAs(page, format) {
+    await page.click(`[data-format="${format}"]`);
+    await page.click('#saveBtn');
+}
+
 export async function download(page, action) {
     const [file] = await Promise.all([page.waitForEvent('download'), action()]);
     return file;

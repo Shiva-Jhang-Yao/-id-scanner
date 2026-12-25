@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { download, openApp, scan, waitForEngine, watchPage } from './helpers.js';
+import { download, openApp, saveAs, scan, waitForEngine, watchPage } from './helpers.js';
 import { startServer } from '../server.js';
 
 test.use({ serviceWorkers: 'allow' });
@@ -30,7 +30,7 @@ test('離線：安裝後沒有網路也能掃描並匯出 PDF，而且不連第�
     await page.reload();
     await waitForEngine(page);
     await scan(page);
-    const file = await download(page, () => page.click('#downloadPdfBtn'));
+    const file = await download(page, () => saveAs(page, 'pdf'));
     expect(file.suggestedFilename()).toMatch(/\.pdf$/);
     expect(external).toEqual([]);
 });

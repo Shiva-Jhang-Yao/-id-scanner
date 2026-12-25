@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import {
-    applyMarkup, crop, download, dragOnMarkup, openApp, readRegion, resultSrc, scan, watchPage
+    applyMarkup, crop, download, dragOnMarkup, openApp, readRegion, resultSrc, scan, watchPage, saveAs
 } from './helpers.js';
 
 const BOX = [[0.3, 0.3], [0.7, 0.7]];
@@ -20,7 +20,7 @@ test('遮蓋：下載的 JPG 裡遮蓋處是全黑', async ({ page }) => {
     await applyMarkup(page);
     await expect(page.locator('#resultMarkupInfo')).toContainText('已遮蓋 1 處');
 
-    const file = await download(page, () => page.click('#downloadJpgBtn'));
+    const file = await download(page, () => saveAs(page, 'jpg'));
     const src = `data:image/jpeg;base64,${(await readFile(await file.path())).toString('base64')}`;
     expect((await readRegion(page, src, INSIDE_BOX)).max).toBeLessThanOrEqual(8);
     expect((await readRegion(page, src, [0.05, 0.75, 0.25, 0.95])).max).toBeGreaterThan(200);
