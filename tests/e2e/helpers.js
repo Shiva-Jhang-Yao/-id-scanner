@@ -97,8 +97,44 @@ export function readRegion(page, src, [left, top, right, bottom]) {
     }, { src, left, top, right, bottom });
 }
 
-// 在結果頁選好格式再儲存
+// 調整畫面 → 匯出畫面；已經在匯出畫面時不用做任何事
+export async function toExport(page) {
+    if (await page.locator('#exportCard').isVisible()) return;
+    await page.click('#toExportBtn');
+    await expect(page.locator('#exportCard')).toBeVisible();
+}
+
+// 取好檔名（選用）再加入多頁
+export async function addPage(page, fileName) {
+    await toExport(page);
+    if (fileName) await page.fill('#resultFileName', fileName);
+    await page.click('#addToPdfBtn');
+}
+
+// 目前的畫面不用捲動，按鈕也都夠大、沒有超出畫面；回傳有問題的項目
+export function findLayoutProblems(page) {
+    return page.evaluate(() => {
+        const problems = [];
+        const { scrollHeight, scrollWidth } = document.documentElement;
+        if (scrollHeight > innerHeight || scrollWidth > innerWidth) problems.push(`整頁 ${scrollWidth} × ${scrollHeight}`);
+        const isShown = el => el.offsetWidth > 0 && getComputedStyle(el).visibility === 'visible';
+        const screens = [...document.querySelectorAll('.modal-panel, .sheet.visible, main > .card')].filter(isShown);
+        const screen = screens.find(el => el.matches('.modal-panel')) || screens.find(el => el.matches('.sheet')) || screens[0];
+        const name = el => el.id || el.className || el.textContent.trim();
+        if (screen.scrollHeight > screen.clientHeight + 1) problems.push(`${name(screen)} 需要捲動`);
+        const area = screen.getBoundingClientRect();
+        for (const el of screen.querySelectorAll('button, input[type="text"], select, img, canvas, h2')) {
+            if (!isShown(el) || el.closest('.preview-gallery')) continue; // 縮圖區可以捲動
+            const { left, top, right, bottom } = el.getBoundingClientRect();
+            if (left < area.left - 1 || top < area.top - 1 || right > area.right + 1 || bottom > area.bottom + 1) problems.push(`${name(el)} 超出畫面`);
+            if (el.tagName === 'BUTTON' && (right - left < 44 || bottom - top < 44 || el.scrollWidth > el.clientWidth + 1)) problems.push(`${name(el)} 太小`);
+        }
+        return problems;
+    });
+}
+
 export async function saveAs(page, format) {
+    await toExport(page);
     await page.click(`[data-format="${format}"]`);
     await page.click('#saveBtn');
 }

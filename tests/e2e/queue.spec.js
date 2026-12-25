@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { createPhoto, crop, openApp, watchPage } from './helpers.js';
+import { createPhoto, crop, openApp, toExport, watchPage } from './helpers.js';
 
 // 長寬比不同的照片，從裁切結果就看得出是哪一張
 const SIZES = { a: [1000, 631], b: [1000, 500], c: [800, 800] };
@@ -40,14 +40,17 @@ test('相簿多選：一張接一張處理，全部完成後顯示多頁預覽',
     await crop(page);
     expect(await resultRatio(page)).toBeCloseTo(ratio('a'), 1);
     await expect(page.locator('#btnSkipPhoto')).toBeHidden();
-    await page.click('#addToPdfBtn');
+    await expect(page.locator('#resultTitle')).toHaveText('調整 · 第 1／3 張');
+    await expect(page.locator('#quickAddBtn')).toHaveText('加入，接著下一張');
+    await page.click('#quickAddBtn');
 
     await waitForPhoto(page, '第 2／3 張');
     await page.click('#btnSkipPhoto');
     await waitForPhoto(page, '第 3／3 張');
     await crop(page);
     expect(await resultRatio(page)).toBeCloseTo(ratio('c'), 1);
-    await page.click('#addToPdfBtn');
+    await expect(page.locator('#quickAddBtn')).toHaveText('加入第 2 頁');
+    await page.click('#quickAddBtn');
 
     await expect(page.locator('#pdfPreviewModal')).toBeVisible();
     await expect(page.locator('#pdfPreviewGallery img')).toHaveCount(2);
@@ -109,6 +112,8 @@ test('只選一張時和原本一樣', async ({ page }) => {
     await expect(page.locator('#imageAnalysisTitle')).toHaveText('分析完成', { timeout: 40_000 });
     await expect(page.locator('#queueBar')).toBeHidden();
     await crop(page);
+    await expect(page.locator('#quickAddBtn')).toBeHidden();
+    await toExport(page);
     await expect(page.locator('#addToPdfBtn')).toHaveText('加入多頁／證件拼版');
     await page.click('#addToPdfBtn');
     await expect(page.locator('#uploadCard')).toBeVisible();

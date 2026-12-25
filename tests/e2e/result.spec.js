@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { applyMarkup, CARD, crop, download, dragOnMarkup, openApp, readRegion, resultSrc, saveAs, scan, watchPage } from './helpers.js';
+import { applyMarkup, CARD, crop, download, dragOnMarkup, openApp, readRegion, resultSrc, saveAs, scan, toExport, watchPage } from './helpers.js';
 
 const useFilter = (page, name) => page.click(`[data-filter="${name}"]`);
 async function changeResult(page, action) {
@@ -45,16 +45,43 @@ test('一鍵濾鏡：切換後立即套用，可以換回原色', async ({ page 
     await changeResult(page, () => useFilter(page, 'none'));
     expect(await resultSrc(page) === original).toBe(true);
 
-    // 和編輯頁的濾鏡面板一致
+    // 重新裁切後保留
     await changeResult(page, () => useFilter(page, 'shadow'));
     await page.click('#reeditBtn');
-    await page.click('#openFiltersBtn');
-    await expect(page.locator('#chkShadow')).toBeChecked();
-    await expect(page.locator('#chkGrayscale')).not.toBeChecked();
-    await page.check('#chkGrayscale');
-    await page.click('#closeFiltersBtn');
     await crop(page);
-    await expect(activeFilter(page)).toHaveCount(0); // 兩個一起用，不屬於任何一個
+    await expect(activeFilter(page)).toHaveText('去陰影');
+    expect(errors).toEqual([]);
+});
+
+test('更多調整：和一鍵濾鏡共用同一份設定，拉完滑桿馬上套用，重置後回到原色', async ({ page }) => {
+    const { errors } = watchPage(page);
+    await openApp(page);
+    await scan(page, { ...CARD, ...COLOR_CARD });
+    const original = await resultSrc(page);
+    await changeResult(page, () => useFilter(page, 'grayscale'));
+    await page.click('#openFiltersBtn');
+    const { max: before } = await readRegion(page, await resultSrc(page), [0.7, 0.4, 0.9, 0.6]);
+    await changeResult(page, () => page.locator('#slider_b').fill('60'));
+    await expect(page.locator('#val_b')).toHaveText('60');
+    expect((await readRegion(page, await resultSrc(page), [0.7, 0.4, 0.9, 0.6])).max).toBeLessThan(before - 40);
+    await changeResult(page, () => page.check('#chkShadow'));
+    await page.click('#closeFiltersBtn');
+    await expect(activeFilter(page)).toHaveText('黑白');
+    await expect(page.locator('#openFiltersBtn')).toHaveClass(/is-modified/);
+
+    // 連續拉滑桿：最後的結果和最後的數值一致
+    await page.click('#openFiltersBtn');
+    await changeResult(page, () => page.click('#resetFiltersBtn'));
+    expect(await resultSrc(page) === original).toBe(true);
+    for (const value of [80, 60, 140, 100]) {
+        await page.locator('#slider_b').fill(String(value));
+        await page.waitForTimeout(100);
+    }
+    await expect(page.locator('#resultCard')).not.toHaveClass(/is-busy/);
+    await expect.poll(async () => await resultSrc(page) === original).toBe(true);
+    await page.click('#closeFiltersBtn');
+    await expect(activeFilter(page)).toHaveText('原色');
+    await expect(page.locator('#openFiltersBtn')).not.toHaveClass(/is-modified/);
     expect(errors).toEqual([]);
 });
 
@@ -80,7 +107,7 @@ test('一鍵濾鏡：旋轉、遮蓋都保留，之後仍可修改', async ({ pa
     expect((await readRegion(page, await resultSrc(page), [0.13, 0.63, 0.37, 0.87])).max).toBeGreaterThan(200);
 });
 
-test('一鍵濾鏡：處理到一半按返回，不會又跳回結果頁', async ({ page }) => {
+test('一鍵濾鏡：處理到一半按返回，不會又跳回調整畫面', async ({ page }) => {
     const { errors } = watchPage(page);
     await openApp(page);
     await scan(page);
@@ -103,30 +130,32 @@ test('儲存：記住上次選的格式', async ({ page }) => {
     watchPage(page);
     await openApp(page);
     await scan(page);
+    await toExport(page);
     await expect(page.locator('#exportFormat [aria-pressed="true"]')).toHaveText('JPG');
     await download(page, () => saveAs(page, 'pdf'));
     await page.reload();
     await expect(page.locator('#exportFormat [aria-pressed="true"]')).toHaveText('PDF');
     await scan(page);
+    await toExport(page);
     expect((await download(page, () => page.click('#saveBtn'))).suggestedFilename()).toMatch(/\.pdf$/);
 });
 
-for (const [width, height] of [[320, 568], [390, 664], [740, 340], [1280, 720]]) {
-    test(`版面：${width} × ${height} 的結果頁不用捲動就能儲存，而且不會蓋住內容`, async ({ page }) => {
-        await page.addInitScript(() => { navigator.canShare = () => true; });
-        await page.setViewportSize({ width, height });
-        await openApp(page);
-        await scan(page);
-        for (const id of ['#exportFormat', '#shareBtn', '#saveBtn']) await expect(page.locator(id)).toBeInViewport({ ratio: 1 });
-        expect(await page.evaluate(() => [...document.querySelectorAll('#resultCard button')].filter(el => el.offsetParent).filter((el) => {
-            const { width, height, left, right } = el.getBoundingClientRect();
-            return width < 44 || height < 44 || left < 0 || right > innerWidth || el.scrollWidth > el.clientWidth + 1;
-        }).map(el => el.id || el.textContent))).toEqual([]);
-        expect((await page.locator('#shareBtn').boundingBox()).height).toBeLessThan(52); // 文字沒有斷成兩行
-        // 捲到最下面時，最後一排按鈕在固定列的上方
-        await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
-        const next = await page.locator('#btnNextScan').boundingBox(), bar = await page.locator('.export-bar').boundingBox();
-        expect(next.y + next.height).toBeLessThanOrEqual(bar.y);
-        expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-    });
-}
+test('匯出畫面：顯示調整後的圖片，返回後可以繼續改', async ({ page }) => {
+    const { errors } = watchPage(page);
+    await openApp(page);
+    await scan(page);
+    await toExport(page);
+    const exported = () => page.locator('#exportImage').getAttribute('src');
+    expect(await exported() === await resultSrc(page)).toBe(true);
+    await page.click('#backToAdjustBtn');
+    await changeResult(page, () => page.click('#rotateResultBtn'));
+    await toExport(page);
+    expect(await exported() === await resultSrc(page)).toBe(true);
+    await page.click('#exportImage');
+    await expect(page.locator('#resultViewer')).toBeVisible();
+    await page.goBack();
+    await expect(page.locator('#exportCard')).toBeVisible();
+    await page.goBack();
+    await expect(page.locator('#resultCard')).toBeVisible();
+    expect(errors).toEqual([]);
+});

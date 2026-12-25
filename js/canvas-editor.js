@@ -5,8 +5,8 @@ import { getJsPdfConstructor, loadImageFromDataUrl, isCardShaped, createA4Pdf, c
 import { detectAspectRatio } from './aspect-ratio.js';
 import { disposeCvResources } from './detection/opencv.js';
 import { detectDocument, snapCorner } from './detection/document-detector.js';
-import { supportsCanvasFilter, isNeutralFilter, renderFiltered } from './preview-filter.js';
-import { renderTonePreview } from './tone-preview.js';
+import './image-filters.js';
+import { createFilterControls } from './filter-controls.js';
 import { estimateBlurSigma } from './sharpness.js';
 import { createBackNavigation } from './navigation.js';
 import { createEmptyMarkup, getWatermarkLabel, hasMarkup, renderMarkup, rotateImage, rotateMarkup } from './markup.js';
@@ -45,7 +45,6 @@ export function initScannerApp() {
     const floatingControls = document.getElementById('floatingControls');
     const openFiltersBtn = document.getElementById('openFiltersBtn');
     const closeFiltersBtn = document.getElementById('closeFiltersBtn');
-    const resetFiltersBtn = document.getElementById('resetFiltersBtn');
     const pdfCart = document.getElementById('pdfCart');
     const pdfPageCount = document.getElementById('pdfPageCount');
     const btnClearPdfCart = document.getElementById('btnClearPdfCart');
@@ -156,14 +155,14 @@ export function initScannerApp() {
     // ==========================================
     const state = createAppState();
 
-    // 證件正反面模式：和一般掃描用同樣的編輯頁和結果頁，掃好的兩面另外存放
+    // 證件正反面模式：和一般掃描用同樣的裁切和調整畫面，掃好的兩面另外存放
     let nameBeforeCardMode = '';
     const cardMode = createCardMode({
         pickPhoto: source => (source === 'camera' ? cameraInput : galleryInput).click(),
         onStart: () => {
             if (!document.body.classList.contains('card-mode')) nameBeforeCardMode = customFileName;
             setCustomFileName('');
-            resetFilters();
+            filterControls.reset();
             goHome();
         },
         onExit: () => {
@@ -175,7 +174,7 @@ export function initScannerApp() {
         input.addEventListener('cancel', () => cardMode.cancelReplacing());
     }
 
-    // 右下角浮動 badge：只在有多頁時出現；點按 badge 開合動作選單
+    // 右上角 badge：只在有多頁時出現；點按 badge 開合動作選單
     const pdfBadgeToggle = document.getElementById('pdfBadgeToggle');
     const pdfBadgeMenu = document.getElementById('pdfBadgeMenu');
     function closePdfBadgeMenu() {
@@ -230,6 +229,7 @@ export function initScannerApp() {
     function setPages(pages) {
         state.pdfPages = pages;
         pdfPageCount.textContent = pages.length;
+        pdfBadgeToggle.setAttribute('aria-label', `多頁文件 ${pages.length} 頁`);
         updatePdfCartVisibility();
     }
 
@@ -251,7 +251,7 @@ export function initScannerApp() {
     }
 
     function hasUnsavedResult() {
-        return document.getElementById('resultCard').style.display === 'block' && !resultSaved;
+        return ['result', 'export'].includes(currentView()) && !resultSaved;
     }
 
     // 重新載入頁面會遺失的內容（掃描結果只存在記憶體裡）；沒有則回傳空字串
@@ -279,29 +279,30 @@ export function initScannerApp() {
     }
 
     function updatePdfCartVisibility() {
-        // 編輯頁滿版時 badge 會擠到裁切按鈕；只在首頁 / 結果頁顯示
-        const editorActive = document.getElementById('editorCard').style.display === 'block';
-        document.body.classList.toggle('editor-active', editorActive);
-        const shouldShow = state.pdfPages.length > 0 && !editorActive && !cardMode.isActive();
+        const shouldShow = state.pdfPages.length > 0 && ['home', 'export'].includes(currentView()) && !cardMode.isActive();
         pdfCart.classList.toggle('is-hidden', !shouldShow);
         if (!shouldShow) closePdfBadgeMenu();
     }
 
     // ---------- 畫面切換 ----------
-    function currentView() {
-        const visible = id => document.getElementById(id).style.display === 'block';
-        return visible('resultCard') ? 'result' : visible('editorCard') ? 'editor' : 'home';
-    }
+    // 一個畫面只做一件事：'home' → 'editor' 裁切 → 'result' 調整 → 'export' 匯出
+    const VIEWS = ['home', 'editor', 'result', 'export'];
+    let view = 'home';
+    const currentView = () => view;
 
-    // view: 'home' | 'editor' | 'result'
-    function showView(view) {
+    function showView(nextView) {
+        view = nextView;
         cardMode.render();
-        uploadCard.style.display = view === 'home' && !cardMode.isActive() ? 'block' : 'none';
-        document.getElementById('cardModeCard').style.display = view === 'home' && cardMode.isActive() ? 'block' : 'none';
-        editorCard.style.display = view === 'editor' ? 'block' : 'none';
-        document.getElementById('resultCard').style.display = view === 'result' ? 'block' : 'none';
-        document.body.classList.toggle('result-active', view === 'result');
-        if (view !== 'editor') setOpenSheet(null);
+        const isCard = cardMode.isActive();
+        for (const [id, visible] of [
+            ['uploadCard', view === 'home' && !isCard],
+            ['cardModeCard', view === 'home' && isCard],
+            ['editorCard', view === 'editor'],
+            ['resultCard', view === 'result'],
+            ['exportCard', view === 'export']
+        ]) document.getElementById(id).classList.toggle('is-hidden', !visible);
+        VIEWS.forEach(name => document.body.classList.toggle(`${name}-active`, name === view));
+        setOpenSheet(null);
         closeResultViewer();
         setPreviewOpen(false);
         closeChoice();
@@ -310,7 +311,7 @@ export function initScannerApp() {
         syncBackNavigation();
     }
 
-    // 編輯頁下方的面板：null | 'filters' | 'advanced'
+    // 下方的面板：null | 'filters'（調整）| 'advanced'（裁切）
     let openSheet = null;
     const sheets = { filters: floatingControls, advanced: document.getElementById('advancedPanel') };
     function setOpenSheet(name) {
@@ -322,9 +323,15 @@ export function initScannerApp() {
         }
         for (const [key, sheet] of Object.entries(sheets)) sheet.classList.toggle('visible', key === name);
         document.body.classList.toggle('controls-visible', !!name);
-        updateFilterHint();
+        updateSheetHeight();
         syncBackNavigation();
     }
+
+    // 照片剛好用掉面板上方的空間
+    function updateSheetHeight() {
+        if (openSheet) document.documentElement.style.setProperty('--open-sheet-height', `${sheets[openSheet].offsetHeight}px`);
+    }
+    window.addEventListener('resize', updateSheetHeight);
 
     function setPreviewOpen(open) {
         if (open) renderPdfPreview();
@@ -375,7 +382,7 @@ export function initScannerApp() {
     }
 
     // ---------- 檔名 ----------
-    // 結果頁與多頁預覽共用同一個名稱；只存在記憶體裡，因為可能含有姓名
+    // 匯出畫面與多頁預覽共用同一個名稱；只存在記憶體裡，因為可能含有姓名
     const fileNameFields = ['result', 'pages', 'card'].map(key => ({
         input: document.getElementById(`${key}FileName`),
         suffix: document.getElementById(`${key}FileNameSuffix`)
@@ -413,9 +420,9 @@ export function initScannerApp() {
         }
         resetFileNameForNextDocument();
         cleanResult = null; // 沒有遮蓋的版本不要留著
+        document.getElementById('exportImage').removeAttribute('src');
         resultMarkup = createEmptyMarkup();
         showView('home');
-        window.scrollTo({ top: 0, behavior: 'smooth' });
     }
 
     function confirmLeaveEditor() {
@@ -429,6 +436,9 @@ export function initScannerApp() {
     let queue = { total: 0, waiting: [] }; // waiting：還沒開啟的檔案
     const queueBar = document.getElementById('queueBar');
     const btnSkipPhoto = document.getElementById('btnSkipPhoto');
+    const quickAddBtn = document.getElementById('quickAddBtn');
+    const toExportBtn = document.getElementById('toExportBtn');
+    const cardSideDoneBtn = document.getElementById('cardSideDoneBtn');
     const addToPdfLabel = addToPdfBtn.querySelector('span');
     const defaultAddLabel = addToPdfLabel.textContent;
     const getSideName = () => SIDE_NAMES[cardMode.getCurrentSide()];
@@ -437,10 +447,27 @@ export function initScannerApp() {
     function updateQueueBar() {
         const view = currentView();
         const isCard = cardMode.isActive();
-        queueBar.classList.toggle('is-hidden', view === 'home' || (queue.total < 2 && !isCard));
-        btnSkipPhoto.classList.toggle('is-hidden', view !== 'editor' || isCard); // 結果頁用「下一張」
-        document.getElementById('queueText').textContent = isCard ? `🪪 證件${getSideName()}` : `🖼️ ${getQueuePosition()}`;
+        const position = isCard ? `證件${getSideName()}` : queue.total > 1 ? getQueuePosition() : '';
+        queueBar.classList.toggle('is-hidden', view !== 'editor' || !position);
+        btnSkipPhoto.classList.toggle('is-hidden', isCard);
+        document.getElementById('queueText').textContent = `${isCard ? '🪪' : '🖼️'} ${position}`;
+        for (const [id, title] of [['resultTitle', '調整'], ['exportTitle', '匯出']]) {
+            document.getElementById(id).textContent = position ? `${title} · ${position}` : title;
+        }
         addToPdfLabel.textContent = queue.waiting.length ? '加入多頁，接著下一張' : defaultAddLabel;
+        // 正在累積多頁時，調整好就能直接加入，不用每一頁都經過匯出畫面
+        const isCollecting = queue.total > 1 || (state.pdfPages.length > 0 && (!pagesExported || appendToExported));
+        quickAddBtn.classList.toggle('is-hidden', isCard || !isCollecting);
+        quickAddBtn.textContent = queue.waiting.length ? '加入，接著下一張' : `加入第 ${state.pdfPages.length + 1} 頁`;
+        toExportBtn.classList.toggle('is-hidden', isCard);
+        toExportBtn.classList.toggle('button-primary', !isCollecting);
+        toExportBtn.classList.toggle('button-muted', isCollecting);
+        toExportBtn.textContent = isCollecting ? '單獨匯出' : '下一步：匯出 →';
+        cardSideDoneBtn.classList.toggle('is-hidden', !isCard);
+        if (isCard) {
+            const next = SIDE_NAMES[cardMode.getNextSide()];
+            cardSideDoneBtn.textContent = `✓ ${getSideName()}完成${next ? `，接著掃${next}` : ''}`;
+        }
     }
 
     async function openPhotos(files) {
@@ -477,9 +504,8 @@ export function initScannerApp() {
     btnSkipPhoto.addEventListener('click', finishPhoto);
 
     function backToEditor() {
-        cancelProcessing(); // 換濾鏡換到一半就離開，做好後不要又跳回結果頁
+        cancelProcessing(); // 換濾鏡換到一半就離開，做好後不要又跳回調整畫面
         showView('editor');
-        window.scrollTo({ top: 0, behavior: 'smooth' });
     }
 
     // ---------- 遮蓋個資 / 浮水印 ----------
@@ -528,6 +554,7 @@ export function initScannerApp() {
         document.getElementById('resultImage').src = shown.dataUrl;
         setResultSize(shown.size);
         setResultDimensions(...(turns % 2 ? [height, width] : [width, height]));
+        updateResultInfo();
         resultSaved = false;
     }
 
@@ -569,14 +596,25 @@ export function initScannerApp() {
         if (wasCleared) applied.unshift(`⚠️ 重新裁切後，之前的遮蓋${label ? '' : '和浮水印'}已經清除，需要的話請重新加上。`);
         info.textContent = applied.join('　');
         info.className = `source-quality-note ${wasCleared ? 'warning' : 'ok'}`;
-        info.style.display = info.textContent ? 'block' : 'none';
+        updateResultInfo();
+    }
+
+    // 圖片下方那一排，依重要性只顯示一種：遮蓋和浮水印 → 品質提醒 → 圖片尺寸
+    function updateResultInfo() {
+        const rows = ['resultMarkupInfo', 'resultQualityInfo', 'resultMeta'].map(id => document.getElementById(id));
+        const active = rows.find(row => row.textContent.trim());
+        rows.forEach(row => row.classList.toggle('is-hidden', row !== active));
     }
 
     const syncBackNavigation = createBackNavigation({
-        getDepth: () => ({ home: 0, editor: 1, result: 2 })[currentView()] + (cardMode.isActive() ? 1 : 0) + (hasOpenPanel() ? 1 : 0),
+        getDepth: () => VIEWS.indexOf(currentView()) + (cardMode.isActive() ? 1 : 0) + (hasOpenPanel() ? 1 : 0),
         goBack: () => {
             if (markupEditor.isOpen()) return markupEditor.requestClose();
             if (closeTopPanel()) return true;
+            if (currentView() === 'export') {
+                showView('result');
+                return true;
+            }
             if (currentView() === 'result') {
                 backToEditor();
                 return true;
@@ -623,7 +661,7 @@ export function initScannerApp() {
     }
     const sharePagesButtons = [document.getElementById('btnSharePdfPages'), document.getElementById('btnShareCardSheet'), document.getElementById('cardShareBtn')];
     let canSharePdf = false;
-    // 結果頁的檔案格式；記住上次的選擇
+    // 匯出的檔案格式；記住上次的選擇
     const EXPORT_FORMAT_KEY = 'exportFormat';
     const formatButtons = [...document.querySelectorAll('#exportFormat [data-format]')];
     let exportFormat = 'jpg';
@@ -699,12 +737,9 @@ export function initScannerApp() {
 
     function updateSourceQualityNotice() {
         const message = getSourceQualityMessage();
-        ['sourceImageNotice', 'resultSourceInfo'].forEach(id => {
-            const el = document.getElementById(id);
-            if (!el) return;
-            el.textContent = message;
-            el.style.display = message ? 'block' : 'none';
-        });
+        const notice = document.getElementById('sourceImageNotice');
+        notice.textContent = message;
+        notice.style.display = message ? 'block' : 'none';
     }
 
     function analyzeImageQuality() {
@@ -837,12 +872,8 @@ export function initScannerApp() {
     function updateQualityCheckNotice() {
         updateRatioLabel();
         editorIssues = [...state.imageQualityIssues, ...getCropQualityIssues()];
-        const hasIssues = editorIssues.length > 0;
-        const result = document.getElementById('resultQualityInfo');
-        result.textContent = hasIssues ? `品質提醒：${editorIssues.join(' ')}` : '✅ 品質檢查通過';
-        result.classList.toggle('warning', hasIssues);
-        result.classList.toggle('ok', !hasIssues);
-        result.style.display = 'block';
+        document.getElementById('resultQualityInfo').textContent = editorIssues.length ? `⚠️ ${editorIssues.join(' ')}` : '';
+        updateResultInfo();
         updateEditorRow();
     }
 
@@ -930,47 +961,27 @@ export function initScannerApp() {
         }
     });
 
-    /**
-     * 更新濾鏡狀態提示 (若有調整且面板收起時，顯示「已套用濾鏡」)
-     */
-    function updateFilterHint() {
-        const b = document.getElementById('slider_b').value;
-        const c = document.getElementById('slider_c').value;
-        const s = document.getElementById('slider_s').value;
-        const sharp = document.getElementById('slider_sharp').value;
-        const denoise = document.getElementById('slider_denoise').value;
-        const isGrayscale = document.getElementById('chkGrayscale').checked;
-        const isBinarize = document.getElementById('chkBinarize').checked;
-        const isShadow = document.getElementById('chkShadow')?.checked;
-        const isWB = document.getElementById('chkWhiteBalance')?.checked;
-        const isModified = (b !== '100' || c !== '100' || s !== '100' || sharp !== '100' || denoise !== '0' || isGrayscale || isBinarize || isShadow || isWB);
-        document.getElementById('filterActiveHint').style.display = (isModified && openSheet !== 'filters') ? 'block' : 'none';
-        // 結果頁的一鍵濾鏡；在面板裡勾了兩個以上時，哪一個都不算
-        const active = getActiveFilters();
-        setActiveButton(filterPresetButtons, ({ dataset: { filter } }) => active.join() === (filter === 'none' ? '' : filter));
-    }
-
-    // ---------- 結果頁的一鍵濾鏡 ----------
-    // 直接切換濾鏡面板的選項，回到編輯頁或「下一張沿用」時才會一致；其他微調不受影響
-    const filterPresetButtons = [...document.querySelectorAll('#filterPresets [data-filter]')];
-    const presetCheckboxes = {
-        binarize: document.getElementById('chkBinarize'),
-        grayscale: document.getElementById('chkGrayscale'),
-        shadow: document.getElementById('chkShadow')
-    };
-    const getActiveFilters = () => Object.keys(presetCheckboxes).filter(name => presetCheckboxes[name].checked);
-    function setActiveFilters(names) {
-        for (const [name, checkbox] of Object.entries(presetCheckboxes)) checkbox.checked = names.includes(name);
-        updateFilterHint();
-    }
-    filterPresetButtons.forEach(button => button.addEventListener('click', async () => {
-        const before = getActiveFilters();
-        const names = button.dataset.filter === 'none' ? [] : [button.dataset.filter];
-        if (names.join() === before.join()) return;
-        setActiveFilters(names);
+    // ---------- 濾鏡 ----------
+    const filterControls = createFilterControls({ onChange: () => refilter() });
+    let appliedFilters = filterControls.getState(); // 目前的結果用的設定
+    let isRefiltering = false, needsRefilter = false;
+    // 用同樣的範圍重新處理。連續調整時，處理完手上這一次才做最後一次，不會越積越多
+    async function refilter() {
+        if (currentView() !== 'result') return;
+        needsRefilter = true;
         setResultBusy(true);
-        if (await processPhoto({ refilter: true }) === 'failed') setActiveFilters(before);
-    }));
+        if (isRefiltering) return;
+        isRefiltering = true;
+        while (needsRefilter) {
+            needsRefilter = false;
+            setResultBusy(true);
+            if (await processPhoto({ refilter: true }) === 'failed') {
+                needsRefilter = false;
+                filterControls.setState(appliedFilters);
+            }
+        }
+        isRefiltering = false;
+    }
 
     // ==========================================
     // 3. 畫布變換與 AI 引擎狀態
@@ -1055,7 +1066,7 @@ export function initScannerApp() {
 
     const processBtnLabel = processBtn.querySelector('span');
     function updateProcessButtonState() {
-        if (document.getElementById('editorCard').style.display !== 'block') return;
+        if (currentView() !== 'editor') return;
         processBtn.disabled = !cvReady;
         if (processBtnLabel) {
             processBtnLabel.textContent = cvReady ? '裁切圖片' : '影像引擎載入中';
@@ -1064,7 +1075,7 @@ export function initScannerApp() {
 
     async function runPendingOpenCvAutoDetect() {
         if (!pendingOpenCvAutoDetect || !allowDeferredAutoDetect || !cvReady) return;
-        if (document.getElementById('editorCard').style.display !== 'block') return;
+        if (currentView() !== 'editor') return;
 
         pendingOpenCvAutoDetect = false;
         allowDeferredAutoDetect = false;
@@ -1182,55 +1193,6 @@ export function initScannerApp() {
 
     updateEngineStatus();
 
-    // 更新滑桿數字顯示
-    ['b', 'c', 's', 'sharp', 'denoise'].forEach(id => {
-        const slider = document.getElementById(`slider_${id}`);
-        const valSpan = document.getElementById(`val_${id}`);
-        slider.addEventListener('input', (e) => {
-            let val = e.target.value;
-            if (id !== 'b') val = (val / 100).toFixed(1);
-            valSpan.textContent = val;
-            drawCanvas(); // 拉動滑桿時即時重繪預覽
-            updateFilterHint();
-        });
-    });
-
-    // 核取方塊改變時也即時重繪預覽
-    document.getElementById('chkGrayscale').addEventListener('change', () => {
-        drawCanvas();
-        updateFilterHint();
-    });
-    document.getElementById('chkBinarize').addEventListener('change', () => {
-        drawCanvas();
-        updateFilterHint();
-    });
-    const chkShadow = document.getElementById('chkShadow');
-    const chkWhiteBalance = document.getElementById('chkWhiteBalance');
-    [chkShadow, chkWhiteBalance].forEach(chk => chk.addEventListener('change', () => {
-        drawCanvas();
-        updateFilterHint();
-    }));
-
-    // 將濾鏡重置邏輯獨立出來
-    const resetFilters = () => {
-        const defaults = { 'b': { val: 100, text: '100' }, 'c': { val: 100, text: '1.0' }, 's': { val: 100, text: '1.0' }, 'sharp': { val: 100, text: '1.0' }, 'denoise': { val: 0, text: '0.0' } };
-        for (const id in defaults) {
-            document.getElementById(`slider_${id}`).value = defaults[id].val;
-            document.getElementById(`val_${id}`).textContent = defaults[id].text;
-        }
-        document.getElementById('chkGrayscale').checked = false;
-        document.getElementById('chkBinarize').checked = false;
-        const shadowEl = document.getElementById('chkShadow');
-        const wbEl = document.getElementById('chkWhiteBalance');
-        if (shadowEl) shadowEl.checked = false;
-        if (wbEl) wbEl.checked = false;
-        document.getElementById('chkCleanEdges').checked = true;
-        drawCanvas(); // 重繪畫布以取消濾鏡效果
-        updateFilterHint();
-    };
-
-    // 裁切框重置 / 主畫面濾鏡重置按鈕已移除；濾鏡重置仍保留在懸浮面板中的 resetFiltersBtn
-
     // 追蹤角點是否已被手動調整過，供 rotate / 切演算法時警告使用
     let pointsDirty = false;
 
@@ -1272,9 +1234,6 @@ export function initScannerApp() {
         hideSnapToast();
     });
 
-    // 懸浮面板重置按鈕：僅重置濾鏡
-    resetFiltersBtn.addEventListener('click', resetFilters);
-
     // 處理濾鏡面板的展開與收起
     openFiltersBtn.addEventListener('click', () => setOpenSheet('filters'));
     closeFiltersBtn.addEventListener('click', () => setOpenSheet(null));
@@ -1298,8 +1257,6 @@ export function initScannerApp() {
 
         canvas.width = imageObj.width;
         canvas.height = imageObj.height;
-        softwarePreview.key = null; // 換了圖片，舊的預覽快取作廢
-        resetTonePreview();
         hideMagnifier();
         pointsDirty = false;
         showView('editor');
@@ -1316,7 +1273,6 @@ export function initScannerApp() {
         allowDeferredAutoDetect = true;
         pendingOpenCvAutoDetect = false;
         drawCanvas();
-        updateFilterHint(); // 載入新圖時重置提示
         updateSourceQualityNotice();
         state.imageQualityIssues = analyzeImageQuality();
 
@@ -1389,7 +1345,7 @@ export function initScannerApp() {
             state.currentFile = result.file;
             // 上一張的濾鏡不一定適合這一張，除非使用者指定沿用；證件的正反面則要一致
             const keepFilters = document.getElementById('chkKeepFilters').checked || cardMode.getSides().length > 0;
-            if (!keepFilters) resetFilters();
+            if (!keepFilters) filterControls.reset();
             setImageSourceFromFile(state.currentFile);
             return true;
         } catch (err) {
@@ -1580,58 +1536,12 @@ export function initScannerApp() {
         }
     }
 
-    // 軟體濾鏡的整張預覽：先縮小再運算並快取，拖曳角點時不必每一幀重算
-    const PREVIEW_MAX_DIM = 1200;
-    const softwarePreview = { canvas: document.createElement('canvas'), key: null };
-    function getSoftwarePreview(params) {
-        const key = JSON.stringify(params);
-        if (softwarePreview.key !== key) {
-            const { width, height } = imageObj;
-            const scale = Math.min(1, PREVIEW_MAX_DIM / Math.max(width, height));
-            renderFiltered(softwarePreview.canvas, imageObj, { sx: 0, sy: 0, sw: width, sh: height },
-                width * scale, height * scale, params);
-            softwarePreview.key = key;
-        }
-        return softwarePreview.canvas;
-    }
-
-    // 「去除陰影 / 自動白平衡」的預覽。計算較慢，所以角點停下來後才算；拖曳途中顯示原圖，也比較好對準
-    const TONE_PREVIEW_DELAY_MS = 120;
-    const tonePreview = { layer: null, pointsKey: null, key: null, timer: null };
-    const toneFilterCanvas = document.createElement('canvas');
-    function resetTonePreview() {
-        clearTimeout(tonePreview.timer);
-        Object.assign(tonePreview, { layer: null, pointsKey: null, key: null });
-    }
-    function getTonePreview() {
-        const options = { whiteBalance: chkWhiteBalance.checked, shadow: chkShadow.checked };
-        clearTimeout(tonePreview.timer);
-        if (!cvReady || points.length !== 4 || (!options.whiteBalance && !options.shadow)) return null;
-
-        const pointsKey = JSON.stringify(points);
-        const key = pointsKey + JSON.stringify(options);
-        if (tonePreview.key !== key) {
-            tonePreview.timer = setTimeout(() => {
-                let layer = null;
-                try {
-                    layer = renderTonePreview(cv, imageObj, points, options);
-                } catch (err) {
-                    console.warn('濾鏡預覽失敗', err);
-                }
-                Object.assign(tonePreview, { layer, pointsKey, key });
-                drawCanvas();
-            }, TONE_PREVIEW_DELAY_MS);
-        }
-        return tonePreview.pointsKey === pointsKey ? tonePreview.layer : null;
-    }
-
     // 放大鏡只在調整角點時出現，停手一段時間後收起，才不會一直擋住照片。
     // 獨立於照片的畫布：照片放大時不會跟著變大、被切掉，也比較清楚
     const MAGNIFIER_HIDE_MS = 4000;
     const MAGNIFIER_SIZE = 112;  // 畫面像素，與 CSS 相同
     const MAGNIFIER_ZOOM = 2.5;  // 比目前看到的照片再放大幾倍
     const magnifier = document.getElementById('magnifier');
-    const magnifierSource = document.createElement('canvas');
     let magnifierVisible = false;
     let magnifierTimer = null;
     function showMagnifier() {
@@ -1648,7 +1558,7 @@ export function initScannerApp() {
         clearTimeout(magnifierTimer);
     }
 
-    function drawMagnifier(cssFilter, softwareParams) {
+    function drawMagnifier() {
         const targets = getSelectedPoints().map(i => points[i]);
         magnifier.classList.toggle('is-hidden', !magnifierVisible || !targets.length);
         if (!magnifierVisible || !targets.length) return;
@@ -1671,15 +1581,7 @@ export function initScannerApp() {
         mag.fillStyle = '#000000';
         mag.fillRect(0, 0, pixels, pixels);
         mag.setTransform(scale, 0, 0, scale, pixels / 2 - center.x * scale, pixels / 2 - center.y * scale);
-        if (softwareParams) {
-            const span = Math.ceil(size);
-            const region = { sx: center.x - span / 2, sy: center.y - span / 2, sw: span, sh: span };
-            mag.drawImage(renderFiltered(magnifierSource, imageObj, region, span, span, softwareParams), region.sx, region.sy, span, span);
-        } else {
-            mag.filter = cssFilter;
-            mag.drawImage(imageObj, 0, 0);
-            mag.filter = 'none';
-        }
+        mag.drawImage(imageObj, 0, 0);
         // 裁切框也畫進來，看得出有沒有貼齊紙邊
         mag.strokeStyle = '#00FF00';
         mag.lineWidth = 1.5 * pixels / MAGNIFIER_SIZE / scale;
@@ -1698,47 +1600,9 @@ export function initScannerApp() {
     // 繪製 Canvas
     function drawCanvas() {
         ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-        // 取得濾鏡數值並轉換為 CSS Filter 語法以達到即時預覽效果
-        const b = document.getElementById('slider_b').value;
-        const c = document.getElementById('slider_c').value;
-        let s = document.getElementById('slider_s').value;
-
-        const isGrayscale = document.getElementById('chkGrayscale').checked;
-        const isBinarize = document.getElementById('chkBinarize').checked;
-        const denoise = document.getElementById('slider_denoise').value;
-
-        if (isGrayscale || isBinarize) s = 0; // 若選擇黑白/二值化，強制將預覽飽和度歸零
-        let extraFilter = isBinarize ? ' contrast(500%)' : ''; // 透過極高對比度來模擬二值化的視覺預覽效果
-        if (denoise > 0) extraFilter += ` blur(${denoise / 100}px)`; // 透過動態輕微模糊來模擬降噪的視覺預覽效果
-
-        const cssFilter = `brightness(${b}%) contrast(${c}%) saturate(${s}%)${extraFilter}`;
-        const filterParams = { brightness: b / 100, contrast: c / 100, saturate: s / 100, binarize: isBinarize };
-        // 不支援 ctx.filter 的瀏覽器 (Safari) 改用像素運算；降噪的預覽差異極小，備援時略過
-        const useSoftwareFilter = !supportsCanvasFilter && !isNeutralFilter(filterParams);
-        if (useSoftwareFilter) {
-            ctx.drawImage(getSoftwarePreview(filterParams), 0, 0, canvas.width, canvas.height);
-        } else {
-            ctx.filter = cssFilter;
-            ctx.drawImage(imageObj, 0, 0);
-            ctx.filter = 'none'; // 繪製完圖片後關閉濾鏡，以免影響紅點與綠線的顏色
-        }
-
-        const tone = getTonePreview();
-        if (tone) {
-            let layer = tone.canvas;
-            if (useSoftwareFilter) {
-                const { width, height } = tone.canvas;
-                layer = renderFiltered(toneFilterCanvas, tone.canvas, { sx: 0, sy: 0, sw: width, sh: height }, width, height, filterParams);
-            } else {
-                ctx.filter = cssFilter;
-            }
-            ctx.drawImage(layer, tone.x, tone.y, tone.width, tone.height);
-            ctx.filter = 'none';
-        }
-
+        ctx.drawImage(imageObj, 0, 0);
         if (points.length !== 4) return;
-        drawMagnifier(cssFilter, useSoftwareFilter ? filterParams : null);
+        drawMagnifier();
 
         const unit = getScreenUnit();
         const tracePolygon = () => {
@@ -2022,18 +1886,7 @@ export function initScannerApp() {
             points: points.map(p => ({ x: p.x, y: p.y })),
             aspectRatio: getSelectedAspectRatio(),
             outputRes: parseInt(document.getElementById('outputResolution').value, 10),
-            filters: {
-                whiteBalance: !!document.getElementById('chkWhiteBalance')?.checked,
-                shadow: !!document.getElementById('chkShadow')?.checked,
-                denoise: parseFloat(document.getElementById('slider_denoise').value) / 100.0,
-                brightness: parseFloat(document.getElementById('slider_b').value) / 100.0,
-                contrast: parseFloat(document.getElementById('slider_c').value) / 100.0,
-                saturate: parseFloat(document.getElementById('slider_s').value) / 100.0,
-                sharp: parseFloat(document.getElementById('slider_sharp').value) / 100.0,
-                grayscale: !!document.getElementById('chkGrayscale').checked,
-                binarize: !!document.getElementById('chkBinarize').checked,
-                cleanEdges: !!document.getElementById('chkCleanEdges').checked
-            }
+            filters: filterControls.getParams()
         };
     }
 
@@ -2070,12 +1923,10 @@ export function initScannerApp() {
         showResult(result);
         if (!refilter || markupCleared) updateMarkupInfo(markupCleared);
         if (refilter) return;
-        updateCardSideButton();
         showView('result');
         updateQualityCheckNotice();
         // 先載入 PDF 套件：分享必須緊接在使用者點按之後，等下載會被瀏覽器拒絕
         if (canSharePdf) getJsPdfConstructor().catch(() => {});
-        window.scrollTo({ top: 0, behavior: 'smooth' });
     }
 
     // ==========================================
@@ -2091,6 +1942,7 @@ export function initScannerApp() {
     }
     function cancelProcessing() {
         processJobId++;
+        needsRefilter = false;
         endProcessing();
     }
 
@@ -2113,6 +1965,7 @@ export function initScannerApp() {
         if (isCancelled()) return 'cancelled';
 
         const params = collectProcessParams();
+        const usedFilters = filterControls.getState();
 
         // -------- 優先走 Web Worker --------
         try {
@@ -2136,6 +1989,7 @@ export function initScannerApp() {
                 if (isCancelled()) return 'cancelled';
                 await showResultCard({ dataUrl, size: workerRes.blob.size, width: workerRes.width, height: workerRes.height }, refilter, isCancelled);
                 if (isCancelled()) return 'cancelled';
+                appliedFilters = usedFilters;
                 endProcessing();
                 return 'done';
             }
@@ -2277,7 +2131,7 @@ export function initScannerApp() {
             // --------------------------------------------------
             // 步驟 3c：影像降噪 (bilateralFilter，保留邊緣)
             // --------------------------------------------------
-            let denoiseVal = parseFloat(document.getElementById('slider_denoise').value) / 100.0;
+            const denoiseVal = params.filters.denoise;
             if (denoiseVal > 0) {
                 try {
                     cv.cvtColor(warped, warped, cv.COLOR_RGBA2RGB, 0);
@@ -2299,10 +2153,7 @@ export function initScannerApp() {
             }
 
             // 取得各項濾鏡參數
-            let b = parseFloat(document.getElementById('slider_b').value) / 100.0;
-            let c = parseFloat(document.getElementById('slider_c').value) / 100.0;
-            let s = parseFloat(document.getElementById('slider_s').value) / 100.0;
-            let sharp = parseFloat(document.getElementById('slider_sharp').value) / 100.0;
+            const { brightness: b, contrast: c, saturate: s, sharp, grayscale: isGrayscale, binarize: isBinarize } = params.filters;
 
             await yieldToUI();
 
@@ -2358,8 +2209,6 @@ export function initScannerApp() {
             // --------------------------------------------------
             // 步驟 7：黑白化與自適應二值化 (Adaptive Thresholding)
             // --------------------------------------------------
-            const isGrayscale = document.getElementById('chkGrayscale').checked;
-            const isBinarize = document.getElementById('chkBinarize').checked;
             if (isGrayscale || isBinarize) {
                 grayMat = new cv.Mat();
                 cv.cvtColor(finalResult, grayMat, cv.COLOR_RGBA2GRAY, 0);
@@ -2382,7 +2231,9 @@ export function initScannerApp() {
             const outputCanvas = document.getElementById('offscreenCanvas');
             cv.imshow(outputCanvas, finalResult);
             await showResultCard({ dataUrl: outputCanvas.toDataURL('image/jpeg', 0.95), width: finalW, height: finalH }, refilter, isCancelled);
-            return isCancelled() ? 'cancelled' : 'done';
+            if (isCancelled()) return 'cancelled';
+            appliedFilters = usedFilters;
+            return 'done';
 
         } catch(err) {
             if (isCancelled()) return 'cancelled';
@@ -2512,30 +2363,24 @@ export function initScannerApp() {
     });
 
     // 處理加入多頁文件邏輯
-    addToPdfBtn.addEventListener('click', async () => {
+    [addToPdfBtn, quickAddBtn].forEach(btn => btn.addEventListener('click', async () => {
         const dataUrl = getResultDataUrl();
-        // 結果頁也能匯出多頁文件，所以加入前也要確認是不是同一份
+        // 這時也可能已經匯出過多頁文件，所以加入前也要確認是不是同一份
         if (!dataUrl || !await chooseDocumentForNextPage()) return;
 
         setPages([...state.pdfPages, dataUrl]);
         pagesExported = false;
         showToast(`已加入第 ${state.pdfPages.length} 頁`);
         resultSaved = true;
-        // 觸發右下角 badge 飛入動畫
+        // 觸發右上角 badge 飛入動畫
         pdfCart?.classList.add('is-bumping');
         setTimeout(() => pdfCart?.classList.remove('is-bumping'), 500);
 
         // 退回首頁準備掃描下一張；一次選了好幾張時直接接著處理
         finishPhoto();
-    });
+    }));
 
     // ---------- 證件正反面 ----------
-    const cardSideDoneBtn = document.getElementById('cardSideDoneBtn');
-    function updateCardSideButton() {
-        if (!cardMode.isActive()) return;
-        const next = SIDE_NAMES[cardMode.getNextSide()];
-        cardSideDoneBtn.textContent = `✓ ${getSideName()}完成${next ? `，接著掃${next}` : ''}`;
-    }
     cardSideDoneBtn.addEventListener('click', () => {
         const dataUrl = getResultDataUrl();
         if (!dataUrl) return;
@@ -2767,6 +2612,14 @@ export function initScannerApp() {
     btnPreviewPdfCart.addEventListener('click', () => setPreviewOpen(true));
     btnClosePreview.addEventListener('click', () => setPreviewOpen(false));
 
+    // 匯出畫面
+    toExportBtn.addEventListener('click', () => {
+        document.getElementById('exportImage').src = getResultDataUrl();
+        document.getElementById('exportMeta').textContent = document.getElementById('resultMeta').textContent.replace(/\s+/g, ' ').trim();
+        showView('export');
+    });
+    document.getElementById('backToAdjustBtn').addEventListener('click', () => showView('result'));
+
     // 處理重新調整邏輯
     reeditBtn.addEventListener('click', backToEditor);
 
@@ -2776,15 +2629,16 @@ export function initScannerApp() {
     });
 
     // 點結果圖放大檢視文字細節，再點一下關閉
-    const resultImageEl = document.getElementById('resultImage');
-    resultImageEl.addEventListener('click', (e) => {
-        const rect = resultImageEl.getBoundingClientRect();
-        openResultViewer({ x: (e.clientX - rect.left) / rect.width, y: (e.clientY - rect.top) / rect.height });
-    });
+    for (const id of ['resultImage', 'exportImage']) {
+        document.getElementById(id).addEventListener('click', ({ currentTarget, clientX, clientY }) => {
+            const rect = currentTarget.getBoundingClientRect();
+            openResultViewer({ x: (clientX - rect.left) / rect.width, y: (clientY - rect.top) / rect.height });
+        });
+    }
     document.getElementById('resultViewerImage').addEventListener('click', closeResultViewer);
     document.getElementById('resultViewerClose').addEventListener('click', closeResultViewer);
 
-    // 結果頁「下一張」：回到首頁繼續掃描下一份文件；若尚未保存則先確認
+    // 匯出畫面「下一張」：回到首頁繼續掃描下一份文件；若尚未保存則先確認
     const btnNextScan = document.getElementById('btnNextScan');
     if (btnNextScan) {
         btnNextScan.addEventListener('click', () => {

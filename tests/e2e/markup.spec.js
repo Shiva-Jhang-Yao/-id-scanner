@@ -1,8 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
-import {
-    applyMarkup, crop, download, dragOnMarkup, openApp, readRegion, resultSrc, scan, watchPage, saveAs
-} from './helpers.js';
+import { addPage, applyMarkup, crop, download, dragOnMarkup, openApp, readRegion, resultSrc, saveAs, scan, watchPage } from './helpers.js';
 
 const BOX = [[0.3, 0.3], [0.7, 0.7]];
 const INSIDE_BOX = [0.32, 0.33, 0.68, 0.67];
@@ -84,7 +82,7 @@ test('浮水印：下一張沿用上次的文字，但不會自動套用', async
     await page.click('#watermarkBtn');
     await page.click('[data-purpose="租屋"]');
     await applyMarkup(page);
-    await page.click('#addToPdfBtn');
+    await addPage(page);
     await scan(page);
     await expect(page.locator('#resultMarkupInfo')).toBeHidden();
     await page.click('#watermarkBtn');

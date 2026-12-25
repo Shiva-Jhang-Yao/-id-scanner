@@ -1,10 +1,10 @@
 import { test, expect } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
-import { applyMarkup, CARD, createPhoto, crop, DATE, download, dragOnMarkup, openApp, readRegion, resultSrc, scan, watchPage } from './helpers.js';
+import { addPage, applyMarkup, CARD, createPhoto, crop, DATE, download, dragOnMarkup, findLayoutProblems, openApp, readRegion, resultSrc, scan, watchPage } from './helpers.js';
 
 const BACK = { ...CARD, paper: '#c8d8f0', text: 'BACK' };
 const upload = async (page, photo) => ({ name: 'photo.jpg', mimeType: 'image/jpeg', buffer: photo ? await createPhoto(page, photo) : Buffer.from('不是圖片') });
-const ready = page => page.waitForFunction(() => document.getElementById('editorCard').style.display === 'block'
+const ready = page => page.waitForFunction(() => !document.getElementById('editorCard').classList.contains('is-hidden')
     && document.getElementById('imageAnalysisTitle').textContent === '分析完成', null, { timeout: 40_000 });
 const clearStatus = page => page.evaluate(() => { document.getElementById('imageAnalysisTitle').textContent = ''; });
 
@@ -25,14 +25,13 @@ test('證件正反面：拍正面、接著直接拍反面，存成一張 A4', as
     await page.click('#btnCardMode');
     await expect(page.locator('#cardModeHint')).toContainText('正面朝上');
     await capture(page, '#cardCameraBtn', CARD);
-    await expect(page.locator('#queueText')).toHaveText('🪪 證件正面');
-    await expect(page.locator('#shareBtn, #saveBtn, #addToPdfBtn, #resultFileName').first()).toBeHidden();
-    await expect(page.locator('#saveBtn')).toBeHidden();
+    await expect(page.locator('#resultTitle')).toHaveText('調整 · 證件正面');
+    for (const id of ['#toExportBtn', '#quickAddBtn']) await expect(page.locator(id)).toBeHidden();
     await expect(page.locator('#cardSideDoneBtn')).toHaveText('✓ 正面完成，接著掃反面');
     const front = await resultSrc(page);
 
     await capture(page, '#cardSideDoneBtn', BACK); // 不用再按一次，相機直接打開
-    await expect(page.locator('#queueText')).toHaveText('🪪 證件反面');
+    await expect(page.locator('#resultTitle')).toHaveText('調整 · 證件反面');
     await expect(page.locator('#cardSideDoneBtn')).toHaveText('✓ 反面完成');
     const back = await resultSrc(page);
     await finishSide(page);
@@ -147,8 +146,7 @@ test('證件正反面：返回鍵一層一層退，不影響原本的多頁文�
     const { dialogs, errors } = watchPage(page);
     await openApp(page);
     await scan(page);
-    await page.fill('#resultFileName', '合約');
-    await page.click('#addToPdfBtn');
+    await addPage(page, '合約');
     await page.click('#btnCardMode');
     await expect(page.locator('#pdfCart')).toBeHidden();
     await capture(page, '#cardGalleryBtn', CARD);
@@ -169,34 +167,25 @@ test('證件正反面：返回鍵一層一層退，不影響原本的多頁文�
     await expect(page.locator('#pagesFileName')).toHaveValue('合約');
     await page.click('#btnClosePreview');
     await scan(page);
-    await expect(page.locator('#saveBtn')).toBeVisible(); // 回到一般模式
+    await expect(page.locator('#toExportBtn')).toBeVisible(); // 回到一般模式
     await expect(page.locator('#cardSideDoneBtn')).toBeHidden();
     expect(errors).toEqual([]);
 });
 
-for (const [width, height] of [[320, 568], [390, 664], [740, 340]]) {
-    test(`版面：${width} × ${height} 的證件模式按鈕都夠大，沒有超出畫面`, async ({ page }) => {
+for (const [width, height] of [[320, 568], [390, 664], [412, 800], [740, 340]]) {
+    test(`版面：${width} × ${height} 的證件模式不用捲動，按鈕都看得到`, async ({ page }) => {
         await page.addInitScript(() => { navigator.canShare = () => true; });
         await page.setViewportSize({ width, height });
         await openApp(page);
-        const check = async (card) => {
-            expect(await page.evaluate(card => [...document.querySelectorAll(`${card} button`)].filter(el => el.offsetParent).filter((el) => {
-                const { width, height, left, right } = el.getBoundingClientRect();
-                return width < 44 || height < 44 || left < 0 || right > innerWidth || el.scrollWidth > el.clientWidth + 1;
-            }).map(el => el.id || el.textContent), card)).toEqual([]);
-            expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-        };
-        await check('#uploadCard');
+        const check = async step => expect(await findLayoutProblems(page), step).toEqual([]);
         await page.click('#btnCardMode');
-        await check('#cardModeCard');
-        await capture(page, '#cardGalleryBtn', CARD);
-        await check('#resultCard');
-        await expect(page.locator('#cardSideDoneBtn')).toBeInViewport({ ratio: 1 });
+        await check('第 1 步');
+        await capture(page, '#cardGalleryBtn', { ...CARD, quad: [[300, 200], [1100, 200], [1100, 1000], [300, 1000]] }); // 會多一行提醒
+        await check('調整正面');
         await finishSide(page);
-        await check('#cardModeCard');
+        await check('第 2 步');
         await capture(page, '#cardGalleryBtn', BACK);
         await finishSide(page);
-        await check('#cardModeCard');
-        for (const id of ['#cardShareBtn', '#cardSaveBtn']) await expect(page.locator(id)).toBeInViewport({ ratio: 1 }); // 不用捲動就能匯出
+        await check('完成');
     });
 }

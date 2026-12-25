@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { DATE, openApp, scan, watchPage } from './helpers.js';
+import { DATE, openApp, scan, toExport, watchPage } from './helpers.js';
 
 // 模擬瀏覽器的分享功能。refuse：拒絕分享的檔案類型；active：離使用者點按是否還很近
 async function mockShare(page, { refuse = '', active = true } = {}) {
@@ -21,6 +21,7 @@ test('分享：成功時使用自訂檔名', async ({ page }) => {
     await mockShare(page);
     await openApp(page);
     await scan(page);
+    await toExport(page);
     await page.click('[data-format="pdf"]');
     await page.fill('#resultFileName', '身分證');
     await page.click('#shareBtn');
@@ -32,6 +33,7 @@ test('分享：瀏覽器不允許 PDF 時改為下載，並記住結果', async 
     const { dialogs } = watchPage(page);
     await openApp(page);
     await scan(page);
+    await toExport(page);
     await page.click('[data-format="pdf"]');
     const [file] = await Promise.all([page.waitForEvent('download'), page.click('#shareBtn')]);
     expect(file.suggestedFilename()).toBe(`掃描_${DATE}.pdf`);
@@ -51,6 +53,7 @@ test('分享：檔案準備太久時請使用者再按一次', async ({ page }) 
     const { dialogs } = watchPage(page);
     await openApp(page);
     await scan(page);
+    await toExport(page);
     await page.click('[data-format="pdf"]');
     await page.click('#shareBtn');
     await expect.poll(() => dialogs.join()).toContain('再按一次');
