@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { CARD, createPhoto, crop, loadPhoto, openApp, photoToScreen, scan, tapPhoto, watchPage } from './helpers.js';
+import { addPage, CARD, createPhoto, crop, findLayoutProblems, loadPhoto, openApp, photoToScreen, scan, tapPhoto, toExport, watchPage } from './helpers.js';
 
 const [TOP_LEFT] = CARD.quad;
 
@@ -106,38 +106,55 @@ test('抓不到邊時說明原因，並可以換個方式', async ({ page }) => 
     await expect(page.locator('#detectFailedNotice')).toBeHidden();
 });
 
-for (const [width, height] of [[320, 568], [390, 664], [740, 340]]) {
-    test(`版面：${width} × ${height} 的編輯頁不用捲動，按鈕都夠大`, async ({ page }) => {
+// 打開面板時，照片整張都在面板旁邊（直放在上方、橫放在左邊），沒有被蓋住
+async function checkSheet(page, [open, panel, close], photo) {
+    await page.click(open);
+    await expect(page.locator(close)).toBeInViewport({ ratio: 1 });
+    await expect.poll(async () => {
+        const image = await page.locator(photo).boundingBox(), sheet = await page.locator(panel).boundingBox();
+        const settled = Math.abs(sheet.y + sheet.height - page.viewportSize().height) < 1; // 等面板滑到定位才量
+        return settled && image.y >= 0 && image.height > 100 && (image.y + image.height <= sheet.y + 1 || image.x + image.width <= sheet.x + 1);
+    }).toBe(true);
+    expect(await findLayoutProblems(page)).toEqual([]);
+    await page.click(close);
+    await expect(page.locator(panel)).toBeHidden();
+}
+
+// A4 直式：圖片最高，最容易把按鈕擠出畫面
+const A4 = { width: 1500, height: 2000, quad: [[250, 180], [1250, 180], [1250, 1594], [250, 1594]] };
+
+for (const [width, height] of [[320, 568], [360, 640], [390, 664], [412, 800], [740, 340], [820, 1180]]) {
+    test(`版面：${width} × ${height} 的每個畫面都不用捲動，按鈕都看得到`, async ({ page }) => {
+        await page.addInitScript(() => { navigator.canShare = () => true; });
         await page.setViewportSize({ width, height });
-        await openEditor(page);
-        const check = () => page.evaluate(() => ({
-            scrolls: document.documentElement.scrollHeight > window.innerHeight,
-            bad: [...document.querySelectorAll('#editorCard button')].filter(el => el.offsetParent).filter((el) => {
-                const { left, top, right, bottom } = el.getBoundingClientRect();
-                return right - left < 44 || bottom - top < 44 || left < 0 || top < 0 || right > innerWidth || bottom > innerHeight
-                    || el.scrollWidth > el.clientWidth + 1;
-            }).map(el => el.id)
-        }));
-        expect(await check()).toEqual({ scrolls: false, bad: [] });
-        await tapPhoto(page, TOP_LEFT);
+        await openApp(page);
+        const check = async screen => expect(await findLayoutProblems(page), screen).toEqual([]);
+        await check('首頁');
+        await loadPhoto(page, await createPhoto(page, A4));
+        await check('裁切');
+        await tapPhoto(page, A4.quad[0], A4);
         await expect(page.locator('#nudgeRow')).toBeVisible();
-        expect(await check()).toEqual({ scrolls: false, bad: [] });
-        // 打開面板時，照片整張都在面板上方
-        for (const [open, panel, close] of [['#openFiltersBtn', '#floatingControls', '#closeFiltersBtn'], ['#openAdvancedBtn', '#advancedPanel', '#closeAdvancedBtn']]) {
-            await page.click(open);
-            await expect(page.locator(close)).toBeInViewport({ ratio: 1 });
-            await expect.poll(async () => {
-                const photo = await page.locator('#canvas').boundingBox(), sheet = await page.locator(panel).boundingBox();
-                const settled = Math.abs(sheet.y + sheet.height - height) < 1; // 等面板滑到定位才量
-                return settled && photo.y >= 0 && photo.y + photo.height <= sheet.y + 1;
-            }).toBe(true);
-            await page.click(close);
-            await expect(page.locator(panel)).toBeHidden();
-        }
+        await check('裁切：方向鍵');
+        await checkSheet(page, ['#openAdvancedBtn', '#advancedPanel', '#closeAdvancedBtn'], '#canvas');
+        await crop(page);
+        await check('調整');
+        await checkSheet(page, ['#openFiltersBtn', '#floatingControls', '#closeFiltersBtn'], '#resultImage');
+        await toExport(page);
+        await check('匯出');
+        expect((await page.locator('#shareBtn').boundingBox()).height).toBeLessThan(52); // 文字沒有斷成兩行
+        expect((await page.locator('#exportImage').boundingBox()).height).toBeGreaterThan(180);
+        await addPage(page);
+        await check('首頁：有多頁文件');
+        await page.click('#pdfBadgeToggle');
+        await check('多頁預覽');
+        await page.click('#btnClosePreview');
+        await scan(page);
+        await expect(page.locator('#quickAddBtn')).toBeVisible();
+        await check('調整：加入第 2 頁');
     });
 }
 
-test('結果頁：點擊後真的放大，並以點到的位置為中心', async ({ page }) => {
+test('調整畫面：點擊後真的放大，並以點到的位置為中心', async ({ page }) => {
     const { errors } = watchPage(page);
     await openApp(page);
     await scan(page);
@@ -165,7 +182,8 @@ test('加入多頁後會說明加到第幾頁', async ({ page }) => {
     for (const n of [1, 2]) {
         await loadPhoto(page, await createPhoto(page));
         await crop(page);
-        await page.click('#addToPdfBtn');
+        await page.click(n === 1 ? '#toExportBtn' : '#quickAddBtn'); // 第 2 頁起可以直接加入
+        if (n === 1) await page.click('#addToPdfBtn');
         await expect(page.locator('#appToast')).toHaveText(`已加入第 ${n} 頁`);
     }
     await expect(page.locator('#appToast')).toBeHidden({ timeout: 6000 }); // 自動消失

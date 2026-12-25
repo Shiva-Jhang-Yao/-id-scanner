@@ -16,7 +16,7 @@
     <!-- 影像引擎由 js/app.js 載入；這裡先預抓，縮短等待 -->
     <link rel="preload" as="script" href="./vendor/opencv-4.8.0.js">
 </head>
-<body>
+<body class="home-active">
 <main>
     <h1 class="visually-hidden">手機證件掃描器</h1>
 
@@ -25,10 +25,10 @@
         <div id="engineStatusText">影像引擎正在背景載入；你可以先拍照或選取照片。</div>
     </div>
 
-    <!-- 多頁文件購物車 (右下角浮動 badge) -->
+    <!-- 多頁文件購物車 (右上角 badge) -->
     <div class="pdf-cart-badge is-hidden" id="pdfCart">
         <button class="pdf-badge-toggle" id="pdfBadgeToggle" aria-label="多頁文件">
-            <span class="pdf-badge-icon">📄</span>
+            <span class="pdf-badge-icon" aria-hidden="true">📄</span>
             <span class="pdf-badge-count" id="pdfPageCount">0</span>
         </button>
         <div class="pdf-badge-menu" id="pdfBadgeMenu" aria-hidden="true">
@@ -41,12 +41,16 @@
 
     <div class="card" id="uploadCard">
         <div class="row-between upload-header">
-            <h2 class="section-title">📷 1. 載入照片</h2>
+            <h2 class="section-title">📷 載入照片</h2>
         </div>
         <button class="btn-primary-cam" id="btnCamera">
             <span class="camera-icon">📸</span>
             <span class="camera-title">拍攝證件 / 文件</span>
             <span class="camera-caption">開啟相機，準備對齊邊緣</span>
+        </button>
+        <button class="btn-secondary card-mode-entry" id="btnCardMode">
+            <strong>🪪 證件正反面</strong>
+            <span>引導你掃正面、反面，排在同一張 A4</span>
         </button>
         <div class="camera-permission-hint">第一次會請你允許相機權限；若不小心拒絕了，可到系統設定 → App 權限 → 相機重新開啟。</div>
         <div class="upload-actions">
@@ -55,15 +59,6 @@
         </div>
         <input type="file" id="cameraInput" accept="image/*" capture="environment" class="is-hidden">
         <input type="file" id="galleryInput" accept="image/*" multiple class="is-hidden">
-
-        <div id="imagePrepStatus" class="task-status" role="status" aria-live="polite" aria-hidden="true">
-            <div class="spinner"></div>
-            <div class="task-status-copy">
-                <strong id="imagePrepTitle" class="task-status-title">正在準備圖片</strong>
-                <span id="imagePrepMessage" class="task-status-message">請稍候，正在讀取照片。</span>
-                <div class="task-progress"></div>
-            </div>
-        </div>
 
         <!-- 教學動畫與步驟指引 -->
         <div class="scan-guide">
@@ -85,7 +80,71 @@
             <div class="privacy-note">🔒 全程在你的手機處理，照片不會上傳任何伺服器</div>
         </div>
         <div class="version-badge">
-            v2.16.0
+            v2.17.0
+        </div>
+    </div>
+
+    <!-- 證件正反面：先正面、再反面，最後排在同一張 A4。由 js/card-mode.js 控制 -->
+    <div class="card is-hidden" id="cardModeCard">
+        <div class="row-between upload-header">
+            <h2 class="section-title">🪪 證件正反面</h2>
+            <button id="cardExitBtn" class="button-compact button-muted" type="button">✖ 離開</button>
+        </div>
+        <p id="cardModeHint" class="card-mode-hint" role="status"></p>
+        <div class="card-sides">
+            <div class="card-side">
+                <div class="card-side-picture">
+                    <span aria-hidden="true">👤</span>
+                    <img alt="已掃描的正面">
+                </div>
+                <div class="card-side-label">
+                    <span>正面</span>
+                    <button type="button" class="button-compact button-muted"></button>
+                </div>
+            </div>
+            <div class="card-side">
+                <div class="card-side-picture">
+                    <span aria-hidden="true">📇</span>
+                    <img alt="已掃描的反面">
+                </div>
+                <div class="card-side-label">
+                    <span>反面</span>
+                    <button type="button" class="button-compact button-muted"></button>
+                </div>
+            </div>
+        </div>
+        <div id="cardModeWarning" class="source-quality-note warning"></div>
+        <div id="cardCapture">
+            <button class="btn-primary-cam card-camera" id="cardCameraBtn" type="button">
+                <span class="camera-icon">📸</span>
+                <span class="camera-title" id="cardCameraLabel">拍攝正面</span>
+            </button>
+            <button class="btn-secondary" id="cardGalleryBtn" type="button"></button>
+            <button class="btn-secondary" id="cardFrontOnlyBtn" type="button">不用反面，直接匯出</button>
+        </div>
+        <div id="cardExport">
+            <label class="file-name">
+                <span>檔名</span>
+                <input type="text" id="cardFileName" list="fileNameSuggestions" maxlength="40" autocomplete="off" enterkeyhint="done" placeholder="證件影本">
+                <span id="cardFileNameSuffix" class="file-name-suffix"></span>
+            </label>
+            <div class="card-export-actions">
+                <button id="cardShareBtn" class="result-action button-info is-hidden" type="button">📤 分享 PDF</button>
+                <button id="cardSaveBtn" class="result-action button-primary" type="button">📥 儲存 PDF</button>
+            </div>
+            <div class="card-export-actions">
+                <button id="cardSwapBtn" class="result-action button-muted" type="button">⇅ 對調正反面</button>
+                <button id="cardRestartBtn" class="result-action button-muted" type="button">再掃一組</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="imagePrepStatus" class="task-status" role="status" aria-live="polite" aria-hidden="true">
+        <div class="spinner"></div>
+        <div class="task-status-copy">
+            <strong id="imagePrepTitle" class="task-status-title">正在準備圖片</strong>
+            <span id="imagePrepMessage" class="task-status-message">請稍候，正在讀取照片。</span>
+            <div class="task-progress"></div>
         </div>
     </div>
 
@@ -190,18 +249,6 @@
                 </svg>
                 <span>旋轉</span>
             </button>
-            <div class="filter-hint-wrap">
-                <span id="filterActiveHint">✨ 已套用</span>
-                <button id="openFiltersBtn" class="button-muted icon-text-btn button-secondary-action">
-                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <circle cx="6" cy="6" r="3"/>
-                        <circle cx="18" cy="18" r="3"/>
-                        <line x1="9" y1="6" x2="20" y2="6"/>
-                        <line x1="4" y1="18" x2="15" y2="18"/>
-                    </svg>
-                    <span>濾鏡</span>
-                </button>
-            </div>
             <button id="processBtn" class="button-process icon-text-btn">
                 <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <path d="M8 4H4v4"/>
@@ -214,83 +261,86 @@
         </div>
     </div>
 
+    <!-- 第 2 個畫面：調整。不放匯出的選項，一個畫面只做一件事 -->
     <div class="card is-hidden" id="resultCard">
-        <div class="result-view">
-            <h2>✨ 處理結果</h2>
-            <div class="result-meta">
+        <div class="screen-bar">
+            <button id="reeditBtn" class="button-compact button-muted" type="button">← 重新裁切</button>
+            <h2 id="resultTitle">調整</h2>
+        </div>
+        <div class="result-picture">
+            <img id="resultImage" alt="裁切結果 (點擊放大)" title="點擊放大檢視">
+            <div class="spinner" aria-hidden="true"></div>
+        </div>
+        <!-- 固定高度，一次只顯示一種，圖片才不會跳動 -->
+        <div class="result-info">
+            <div id="resultMarkupInfo" class="source-quality-note is-hidden" role="status"></div>
+            <div id="resultQualityInfo" class="source-quality-note warning is-hidden"></div>
+            <div id="resultMeta" class="result-meta">
                 <span id="resultResolution"></span>
                 <span id="resultSize"></span>
             </div>
-            <div class="result-picture">
-                <img id="resultImage" alt="裁切結果 (點擊放大)" title="點擊放大檢視">
-                <div class="spinner" aria-hidden="true"></div>
-            </div>
-            <div id="resultMarkupInfo" class="source-quality-note" role="status"></div>
-            <div id="resultQualityInfo" class="source-quality-note"></div>
-            <div id="resultSourceInfo" class="source-quality-note"></div>
         </div>
-        <div class="result-controls">
-            <!-- 和編輯頁濾鏡面板的選項相同，在這裡改會用同樣的範圍重新處理 -->
-            <div id="filterPresets" class="algo-group" role="group" aria-label="濾鏡">
-                <button type="button" class="algo-btn" data-filter="none">原色</button>
-                <button type="button" class="algo-btn" data-filter="binarize">文件</button>
-                <button type="button" class="algo-btn" data-filter="grayscale">黑白</button>
-                <button type="button" class="algo-btn" data-filter="shadow">去陰影</button>
-            </div>
-            <div class="result-tools">
-                <button id="redactBtn" class="tool-btn button-muted" type="button">
-                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <rect x="3" y="4" width="18" height="16" rx="2"/>
-                        <rect x="7" y="10" width="10" height="4" fill="currentColor"/>
-                    </svg>
-                    <span>遮蓋個資</span>
-                </button>
-                <button id="watermarkBtn" class="tool-btn button-muted" type="button">
-                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <path d="M12 3s6 6.5 6 11a6 6 0 0 1-12 0c0-4.5 6-11 6-11z"/>
-                    </svg>
-                    <span>浮水印</span>
-                </button>
-                <button id="rotateResultBtn" class="tool-btn button-muted" type="button" aria-label="旋轉結果 90 度">
-                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <path d="M21 12a9 9 0 1 1-3-6.7"/>
-                        <polyline points="21 4 21 10 15 10"/>
-                    </svg>
-                    <span>旋轉</span>
-                </button>
-                <button id="reeditBtn" class="tool-btn button-muted" type="button">
-                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <path d="M9 14 4 9l5-5"/>
-                        <path d="M4 9h11a5 5 0 0 1 0 10h-3"/>
-                    </svg>
-                    <span>重新調整</span>
-                </button>
-            </div>
-            <label class="file-name">
-                <span>檔名</span>
-                <input type="text" id="resultFileName" list="fileNameSuggestions" maxlength="40" autocomplete="off" enterkeyhint="done" placeholder="掃描">
-                <span id="resultFileNameSuffix" class="file-name-suffix"></span>
-            </label>
-            <div class="result-next">
-                <button id="addToPdfBtn" class="result-action button-info icon-text-btn">
-                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/>
-                        <polyline points="14 3 14 8 19 8"/>
-                        <line x1="12" y1="12" x2="12" y2="18"/>
-                        <line x1="9" y1="15" x2="15" y2="15"/>
-                    </svg>
-                    <span>加入多頁／證件拼版</span>
-                </button>
-                <button id="btnNextScan" class="result-action button-muted icon-text-btn">
-                    <span>下一張</span>
-                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <line x1="5" y1="12" x2="19" y2="12"/>
-                        <polyline points="13 6 19 12 13 18"/>
-                    </svg>
-                </button>
-            </div>
+        <!-- 在這裡改會用同樣的範圍重新處理 -->
+        <div id="filterPresets" class="algo-group" role="group" aria-label="濾鏡">
+            <button type="button" class="algo-btn" data-filter="none">原色</button>
+            <button type="button" class="algo-btn" data-filter="binarize">文件</button>
+            <button type="button" class="algo-btn" data-filter="grayscale">黑白</button>
+            <button type="button" class="algo-btn" data-filter="shadow">去陰影</button>
         </div>
-        <!-- 固定在畫面底部，不用捲動就能分享或儲存 -->
+        <div class="result-tools">
+            <button id="redactBtn" class="tool-btn button-muted" type="button">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="3" y="4" width="18" height="16" rx="2"/>
+                    <rect x="7" y="10" width="10" height="4" fill="currentColor"/>
+                </svg>
+                <span>遮蓋個資</span>
+            </button>
+            <button id="watermarkBtn" class="tool-btn button-muted" type="button">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M12 3s6 6.5 6 11a6 6 0 0 1-12 0c0-4.5 6-11 6-11z"/>
+                </svg>
+                <span>浮水印</span>
+            </button>
+            <button id="rotateResultBtn" class="tool-btn button-muted" type="button" aria-label="旋轉結果 90 度">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M21 12a9 9 0 1 1-3-6.7"/>
+                    <polyline points="21 4 21 10 15 10"/>
+                </svg>
+                <span>旋轉</span>
+            </button>
+            <button id="openFiltersBtn" class="tool-btn button-muted" type="button">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="6" cy="6" r="3"/>
+                    <circle cx="18" cy="18" r="3"/>
+                    <line x1="9" y1="6" x2="20" y2="6"/>
+                    <line x1="4" y1="18" x2="15" y2="18"/>
+                </svg>
+                <span>更多調整</span>
+            </button>
+        </div>
+        <div class="next-bar">
+            <button id="quickAddBtn" class="result-action button-primary" type="button"></button>
+            <button id="toExportBtn" class="result-action button-primary" type="button"></button>
+            <!-- 證件正反面模式：這一面好了 -->
+            <button id="cardSideDoneBtn" class="result-action button-primary" type="button"></button>
+        </div>
+    </div>
+
+    <!-- 第 3 個畫面：匯出 -->
+    <div class="card is-hidden" id="exportCard">
+        <div class="screen-bar">
+            <button id="backToAdjustBtn" class="button-compact button-muted" type="button">← 調整</button>
+            <h2 id="exportTitle">匯出</h2>
+        </div>
+        <div class="result-picture">
+            <img id="exportImage" alt="要匯出的圖片 (點擊放大)" title="點擊放大檢視">
+        </div>
+        <div id="exportMeta" class="result-meta"></div>
+        <label class="file-name">
+            <span>檔名</span>
+            <input type="text" id="resultFileName" list="fileNameSuggestions" maxlength="40" autocomplete="off" enterkeyhint="done" placeholder="掃描">
+            <span id="resultFileNameSuffix" class="file-name-suffix"></span>
+        </label>
         <div class="export-bar">
             <div id="exportFormat" class="algo-group" role="group" aria-label="檔案格式">
                 <button type="button" class="algo-btn" data-format="jpg">JPG</button>
@@ -315,42 +365,47 @@
                 <span>儲存</span>
             </button>
         </div>
+        <div class="result-next">
+            <button id="addToPdfBtn" class="result-action button-info icon-text-btn">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/>
+                    <polyline points="14 3 14 8 19 8"/>
+                    <line x1="12" y1="12" x2="12" y2="18"/>
+                    <line x1="9" y1="15" x2="15" y2="15"/>
+                </svg>
+                <span>加入多頁／證件拼版</span>
+            </button>
+            <button id="btnNextScan" class="result-action button-muted icon-text-btn">
+                <span>下一張</span>
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <line x1="5" y1="12" x2="19" y2="12"/>
+                    <polyline points="13 6 19 12 13 18"/>
+                </svg>
+            </button>
+        </div>
     </div>
 
     <!-- 懸浮控制面板 -->
     <div id="floatingControls" class="sheet">
         <div class="filter-header">
-            <div>
-                <h2 class="filter-title">🎨 調整影像</h2>
-                <div class="filter-note">💡 銳化、邊角修飾於裁切後生效</div>
-            </div>
+            <h2 class="filter-title">🎨 更多調整</h2>
             <div class="filter-actions">
                 <button id="resetFiltersBtn" class="button-panel">🔄 重置</button>
                 <button id="closeFiltersBtn" class="button-panel button-auto">🔽 收起</button>
             </div>
         </div>
-        <div class="filter-toggle-row">
-            <label class="filter-toggle">
-                <input type="checkbox" id="chkGrayscale"> 🌑 黑白化
-            </label>
-            <label class="filter-toggle" title="將圖片轉為純黑白，能有效移除陰影與背景紋理">
-                <input type="checkbox" id="chkBinarize"> 📄 文件強化
-            </label>
-        </div>
-        <div class="filter-toggle-row">
+        <div class="filter-toggles">
             <label class="filter-toggle" title="估計背景光場後除掉，抵銷紙上的手影／燈影">
-                <input type="checkbox" id="chkShadow"> 🌗 去除陰影
+                <input type="checkbox" id="chkShadow"> 去除陰影
             </label>
             <label class="filter-toggle" title="Gray-world 白平衡，讓紙張回到中性白">
-                <input type="checkbox" id="chkWhiteBalance"> 🎨 自動白平衡
+                <input type="checkbox" id="chkWhiteBalance"> 自動白平衡
             </label>
-        </div>
-        <div class="filter-toggle-row">
             <label class="filter-toggle" title="圓角證件的四角塗成白色，並去除邊緣露出桌面的細線">
-                <input type="checkbox" id="chkCleanEdges" checked> 🃏 邊角修飾
+                <input type="checkbox" id="chkCleanEdges" checked> 邊角修飾
             </label>
             <label class="filter-toggle" title="換下一張照片時保留目前的濾鏡，不勾選則自動重置">
-                <input type="checkbox" id="chkKeepFilters"> 🔁 下一張沿用
+                <input type="checkbox" id="chkKeepFilters"> 下一張沿用
             </label>
         </div>
         <div class="slider-group">

@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
-import { DATE, download, openApp, saveAs, scan, watchPage } from './helpers.js';
+import { addPage, DATE, download, openApp, saveAs, scan, toExport, watchPage } from './helpers.js';
 
 const countPages = async file => (await readFile(await file.path(), 'latin1')).match(/\/Type \/Page\b(?!s)/g)?.length;
 
@@ -16,13 +16,15 @@ test('檔名：預設名稱與自訂名稱', async ({ page }) => {
 test('檔名：掃描反面時沿用，換一份文件時清空', async ({ page }) => {
     watchPage(page);
     await scan(page);
+    await toExport(page);
     await page.fill('#resultFileName', '駕照');
     await page.click('#btnNextScan');
     await scan(page);
+    await toExport(page);
     await expect(page.locator('#resultFileName')).toHaveValue('');
-    await page.fill('#resultFileName', '身分證');
-    await page.click('#addToPdfBtn');
+    await addPage(page, '身分證');
     await scan(page);
+    await toExport(page);
     await expect(page.locator('#resultFileName')).toHaveValue('身分證');
 });
 
@@ -30,7 +32,7 @@ test('多頁與證件拼版：頁數正確', async ({ page }) => {
     const { dialogs } = watchPage(page);
     for (let i = 0; i < 2; i++) {
         await scan(page);
-        await page.click('#addToPdfBtn');
+        await addPage(page);
     }
     await expect(page.locator('#pdfPageCount')).toHaveText('2');
     await page.click('#pdfBadgeToggle');
@@ -54,8 +56,7 @@ test.describe('匯出後再掃新的一份', () => {
 
     test.beforeEach(async ({ page }) => {
         await scan(page);
-        await page.fill('#resultFileName', '身分證');
-        await page.click('#addToPdfBtn');
+        await addPage(page, '身分證');
         await page.click('#pdfBadgeToggle');
         await download(page, () => page.click('#btnPreviewExportPdf'));
         await expect(page.locator('#btnPreviewExportPdf')).toBeEnabled();
@@ -76,7 +77,7 @@ test.describe('匯出後再掃新的一份', () => {
         await Promise.all([page.waitForEvent('filechooser'), choose(page, '接在上一份後面')]);
         await scan(page);
         await expect(page.locator('#resultFileName')).toHaveValue('身分證');
-        await page.click('#addToPdfBtn');
+        await page.click('#quickAddBtn'); // 已經選了要接在後面，不用再經過匯出畫面
         await expect(page.locator('#uploadCard')).toBeVisible();
         await expect(page.locator('#pdfPageCount')).toHaveText('2');
     });
@@ -91,10 +92,9 @@ test.describe('匯出後再掃新的一份', () => {
         await expect(page.locator('#pdfPageCount')).toHaveText('1');
     });
 
-    test('在結果頁加入時也會問，並保留匯出後才取的檔名', async ({ page }) => {
+    test('在匯出畫面加入時也會問，並保留匯出後才取的檔名', async ({ page }) => {
         await scan(page); // 直接選檔，沒有經過首頁的按鈕
-        await page.fill('#resultFileName', '健保卡');
-        await page.click('#addToPdfBtn');
+        await addPage(page, '健保卡');
         await choose(page, '開始新的一份');
         await expect(page.locator('#uploadCard')).toBeVisible();
         await expect(page.locator('#pdfPageCount')).toHaveText('1');
@@ -105,8 +105,7 @@ test.describe('匯出後再掃新的一份', () => {
 test('多頁預覽：可以清空全部頁面', async ({ page }) => {
     const { dialogs } = watchPage(page);
     await scan(page);
-    await page.fill('#resultFileName', '身分證');
-    await page.click('#addToPdfBtn');
+    await addPage(page, '身分證');
     await page.click('#pdfBadgeToggle');
     await page.click('#btnPreviewClear');
     expect(dialogs.join()).toContain('清空');

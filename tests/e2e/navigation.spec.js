@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { CARD, createPhoto, dragOnMarkup, loadPhoto, openApp, scan, tapPhoto, watchPage } from './helpers.js';
+import { CARD, createPhoto, dragOnMarkup, loadPhoto, openApp, scan, tapPhoto, toExport, watchPage } from './helpers.js';
 
 test('返回鍵：一層一層退回，不會直接離開 App', async ({ page }) => {
     const { dialogs, errors } = watchPage(page);
@@ -13,6 +13,9 @@ test('返回鍵：一層一層退回，不會直接離開 App', async ({ page })
     expect(dialogs.join()).toContain('放棄');
     await expect(page.locator('#resultCard')).toBeVisible();
 
+    await toExport(page);
+    await page.goBack();
+    await expect(page.locator('#resultCard')).toBeVisible();
     await page.goBack();
     await expect(page.locator('#editorCard')).toBeVisible();
     await page.goBack();

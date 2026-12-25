@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { applyMarkup, crop, dragOnMarkup, openApp, readRegion, resultSrc, scan, watchPage } from './helpers.js';
+import { applyMarkup, crop, dragOnMarkup, openApp, readRegion, resultSrc, scan, toExport, watchPage } from './helpers.js';
 
 test.beforeEach(async ({ page }) => {
     await openApp(page);
@@ -55,6 +55,7 @@ test('旋轉結果：重新裁切後保留方向，換照片後重新開始', as
     await page.click('#reeditBtn');
     await crop(page);
     await expect.poll(() => size(page)).toEqual([h, w]);
+    await toExport(page);
     await page.click('#btnNextScan');
     await scan(page);
     expect(await size(page)).toEqual([w, h]);
