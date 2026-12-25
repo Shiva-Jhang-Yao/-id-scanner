@@ -36,11 +36,9 @@ export function initScannerApp() {
     const imageAnalysisMessage = document.getElementById('imageAnalysisMessage');
     const engineStatus = document.getElementById('cvLoading');
     const engineStatusText = document.getElementById('engineStatusText');
-    const downloadJpgBtn = document.getElementById('downloadJpgBtn');
+    const saveBtn = document.getElementById('saveBtn');
     const addToPdfBtn = document.getElementById('addToPdfBtn');
-    const downloadPdfBtn = document.getElementById('downloadPdfBtn');
     const shareBtn = document.getElementById('shareBtn');
-    const sharePdfBtn = document.getElementById('sharePdfBtn');
     const reeditBtn = document.getElementById('reeditBtn');
     const btnRotate = document.getElementById('btnRotate');
     const floatingControls = document.getElementById('floatingControls');
@@ -279,6 +277,7 @@ export function initScannerApp() {
         uploadCard.style.display = view === 'home' ? 'block' : 'none';
         editorCard.style.display = view === 'editor' ? 'block' : 'none';
         document.getElementById('resultCard').style.display = view === 'result' ? 'block' : 'none';
+        document.body.classList.toggle('result-active', view === 'result');
         if (view !== 'editor') setOpenSheet(null);
         closeResultViewer();
         setPreviewOpen(false);
@@ -444,13 +443,14 @@ export function initScannerApp() {
     btnSkipPhoto.addEventListener('click', finishPhoto);
 
     function backToEditor() {
+        cancelProcessing(); // 換濾鏡換到一半就離開，做好後不要又跳回結果頁
         showView('editor');
         window.scrollTo({ top: 0, behavior: 'smooth' });
     }
 
     // ---------- 遮蓋個資 / 浮水印 ----------
     // 保留沒有加註的結果，之後才能修改或移除；只存在記憶體裡
-    let cleanResult = null; // { dataUrl, size, turns, original }：original 是還沒旋轉的結果
+    let cleanResult = null; // { dataUrl, size, turns, original }：original 是還沒旋轉的結果 { dataUrl, size, width, height }
     let resultTurns = 0;    // 順時針轉了幾次 90 度；同一張照片重新裁切時沿用
     let resultMarkup = createEmptyMarkup();
     const markupEditor = createMarkupEditor({
@@ -473,41 +473,54 @@ export function initScannerApp() {
         });
     }
 
-    // 每次都從還沒旋轉的結果轉，轉幾次畫質都一樣。遮蓋的位置跟著轉
+    // 做出旋轉、加註後的結果，還不會改變畫面。
+    // 每次都從還沒旋轉的結果轉，轉幾次畫質都一樣
+    async function renderResult(original, turns, markup) {
+        const clean = { ...original, turns, original };
+        if (turns) {
+            const blob = await rotateImage(await loadImageFromDataUrl(original.dataUrl), turns);
+            Object.assign(clean, { dataUrl: await blobToDataURL(blob), size: blob.size });
+        }
+        if (!hasMarkup(markup)) return { clean, markup, shown: clean };
+        const blob = await renderMarkup(await loadImageFromDataUrl(clean.dataUrl), markup);
+        return { clean, markup, shown: { dataUrl: await blobToDataURL(blob), size: blob.size } };
+    }
+
+    function showResult({ clean, markup, shown }) {
+        const { turns, original: { width, height } } = clean;
+        cleanResult = clean;
+        resultTurns = turns;
+        resultMarkup = markup;
+        document.getElementById('resultImage').src = shown.dataUrl;
+        setResultSize(shown.size);
+        setResultDimensions(...(turns % 2 ? [height, width] : [width, height]));
+        resultSaved = false;
+    }
+
+    // 處理中不能儲存或編輯，避免拿到舊的內容
+    const resultCard = document.getElementById('resultCard');
+    function setResultBusy(busy) {
+        resultCard.inert = busy;
+        resultCard.classList.toggle('is-busy', busy);
+    }
+
+    // 遮蓋的位置跟著轉
     async function setResultTurns(turns) {
         const before = cleanResult;
-        const resultCard = document.getElementById('resultCard');
-        resultCard.inert = true; // 轉好之前不能下載或編輯，避免拿到舊的內容
+        const { original } = before;
+        setResultBusy(true);
         try {
-            const { original } = before;
-            const image = await loadImageFromDataUrl(original.dataUrl);
             let markup = resultMarkup;
             for (let turn = before.turns; turn % 4 !== turns; turn++) {
-                markup = rotateMarkup(markup, turn % 2 ? image.naturalWidth : image.naturalHeight);
+                markup = rotateMarkup(markup, turn % 2 ? original.width : original.height);
             }
-            const clean = { ...original, turns, original };
-            if (turns) {
-                const blob = await rotateImage(image, turns);
-                Object.assign(clean, { dataUrl: await blobToDataURL(blob), size: blob.size });
-            }
-            let shown = clean;
-            if (hasMarkup(markup)) {
-                const blob = await renderMarkup(await loadImageFromDataUrl(clean.dataUrl), markup);
-                shown = { dataUrl: await blobToDataURL(blob), size: blob.size };
-            }
-            if (cleanResult !== before) return; // 途中已經離開或重新裁切
-            cleanResult = clean;
-            resultTurns = turns;
-            resultMarkup = markup;
-            document.getElementById('resultImage').src = shown.dataUrl;
-            setResultSize(shown.size);
-            setResultDimensions(...(turns % 2 ? [image.naturalHeight, image.naturalWidth] : [image.naturalWidth, image.naturalHeight]));
-            resultSaved = false;
+            const result = await renderResult(original, turns, markup);
+            if (cleanResult === before) showResult(result); // 否則是途中已經離開
         } catch (err) {
             console.error('旋轉失敗', err);
             alert('旋轉失敗，請再試一次。');
         } finally {
-            resultCard.inert = false;
+            setResultBusy(false);
         }
     }
     document.getElementById('rotateResultBtn').addEventListener('click', () => setResultTurns((cleanResult.turns + 1) % 4));
@@ -576,14 +589,33 @@ export function initScannerApp() {
     }
     const sharePagesButtons = [document.getElementById('btnSharePdfPages'), document.getElementById('btnShareCardSheet')];
     let canSharePdf = false;
+    // 結果頁的檔案格式；記住上次的選擇
+    const EXPORT_FORMAT_KEY = 'exportFormat';
+    const formatButtons = [...document.querySelectorAll('#exportFormat [data-format]')];
+    let exportFormat = 'jpg';
+    try {
+        if (localStorage.getItem(EXPORT_FORMAT_KEY) === 'pdf') exportFormat = 'pdf';
+    } catch (_) {}
+    formatButtons.forEach(button => button.addEventListener('click', () => {
+        exportFormat = button.dataset.format;
+        try {
+            localStorage.setItem(EXPORT_FORMAT_KEY, exportFormat);
+        } catch (_) {}
+        updateShareButtons();
+    }));
     function updateShareButtons() {
-        const canShareJpg = canShareFileType('test.jpg', 'image/jpeg');
         canSharePdf = canShareFileType('test.pdf', 'application/pdf');
-        shareBtn.classList.toggle('is-hidden', !canShareJpg);
-        [sharePdfBtn, ...sharePagesButtons].forEach(btn => btn.classList.toggle('is-hidden', !canSharePdf));
-        // 只剩一顆時佔滿整列
-        shareBtn.classList.toggle('result-action-wide', !canSharePdf);
-        sharePdfBtn.classList.toggle('result-action-wide', !canShareJpg);
+        const canShare = exportFormat === 'pdf' ? canSharePdf : canShareFileType('test.jpg', 'image/jpeg');
+        shareBtn.classList.toggle('is-hidden', !canShare);
+        sharePagesButtons.forEach(btn => btn.classList.toggle('is-hidden', !canSharePdf));
+        setActiveButton(formatButtons, button => button.dataset.format === exportFormat);
+    }
+    // 一排只能選一個的按鈕
+    function setActiveButton(buttons, isActive) {
+        buttons.forEach((button) => {
+            button.classList.toggle('is-active', isActive(button));
+            button.setAttribute('aria-pressed', String(isActive(button)));
+        });
     }
     updateShareButtons();
 
@@ -879,7 +911,32 @@ export function initScannerApp() {
         const isWB = document.getElementById('chkWhiteBalance')?.checked;
         const isModified = (b !== '100' || c !== '100' || s !== '100' || sharp !== '100' || denoise !== '0' || isGrayscale || isBinarize || isShadow || isWB);
         document.getElementById('filterActiveHint').style.display = (isModified && openSheet !== 'filters') ? 'block' : 'none';
+        // 結果頁的一鍵濾鏡；在面板裡勾了兩個以上時，哪一個都不算
+        const active = getActiveFilters();
+        setActiveButton(filterPresetButtons, ({ dataset: { filter } }) => active.join() === (filter === 'none' ? '' : filter));
     }
+
+    // ---------- 結果頁的一鍵濾鏡 ----------
+    // 直接切換濾鏡面板的選項，回到編輯頁或「下一張沿用」時才會一致；其他微調不受影響
+    const filterPresetButtons = [...document.querySelectorAll('#filterPresets [data-filter]')];
+    const presetCheckboxes = {
+        binarize: document.getElementById('chkBinarize'),
+        grayscale: document.getElementById('chkGrayscale'),
+        shadow: document.getElementById('chkShadow')
+    };
+    const getActiveFilters = () => Object.keys(presetCheckboxes).filter(name => presetCheckboxes[name].checked);
+    function setActiveFilters(names) {
+        for (const [name, checkbox] of Object.entries(presetCheckboxes)) checkbox.checked = names.includes(name);
+        updateFilterHint();
+    }
+    filterPresetButtons.forEach(button => button.addEventListener('click', async () => {
+        const before = getActiveFilters();
+        const names = button.dataset.filter === 'none' ? [] : [button.dataset.filter];
+        if (names.join() === before.join()) return;
+        setActiveFilters(names);
+        setResultBusy(true);
+        if (await processPhoto({ refilter: true }) === 'failed') setActiveFilters(before);
+    }));
 
     // ==========================================
     // 3. 畫布變換與 AI 引擎狀態
@@ -1345,7 +1402,7 @@ export function initScannerApp() {
             return window.confirm(`還有 ${queue.waiting.length} 張選好的照片沒處理，貼上新圖片就要重新選取。要繼續嗎？`);
         }
         if (hasUnsavedResult()) {
-            return window.confirm('這張還沒下載也沒加入多頁，貼上新圖片就沒了。要繼續嗎？');
+            return window.confirm('這張還沒儲存、分享或加入多頁，貼上新圖片就沒了。要繼續嗎？');
         }
         if (pointsDirty && currentView() === 'editor') {
             return window.confirm('貼上新圖片會換掉目前正在調整的照片。要繼續嗎？');
@@ -1939,7 +1996,7 @@ export function initScannerApp() {
         };
     }
 
-    // Blob → data URL：確保下游的 downloadJpg / share / addToPdf / downloadPdf
+    // Blob → data URL：確保下游的分享 / 儲存 / 加入多頁
     // 那幾個 handler 讀到 resultImage.src 時仍是 data:image/... 開頭
     function blobToDataURL(blob) {
         return new Promise((resolve, reject) => {
@@ -1952,26 +2009,25 @@ export function initScannerApp() {
 
     function setResultSize(bytes) {
         document.getElementById('resultSize').textContent =
-            typeof bytes === 'number' ? `| 💾 檔案大小：${formatBytes(bytes)}` : '';
+            typeof bytes === 'number' ? `· ${formatBytes(bytes, 0)}` : '';
     }
 
     function setResultDimensions(width, height) {
-        document.getElementById('resultResolution').textContent = `📐 圖片尺寸：${width} x ${height} 像素`;
+        document.getElementById('resultResolution').textContent = `${width} x ${height} 像素`;
     }
 
-    function showResultCard(imageSrc, finalW, finalH, blobSize) {
-        document.getElementById('resultImage').src = imageSrc;
-        setResultDimensions(finalW, finalH);
-        setResultSize(blobSize);
-        resultSaved = false; // 每次新的裁切結果都重置保存狀態
-        const markupCleared = hasMarkup(resultMarkup);
-        const original = { dataUrl: imageSrc, size: blobSize };
-        cleanResult = { ...original, turns: 0, original };
-        resultMarkup = createEmptyMarkup();
-        updateMarkupInfo(markupCleared);
+    // refilter：範圍沒變、只換濾鏡，所以旋轉、遮蓋和浮水印都保留
+    async function showResultCard(original, refilter, isCancelled) {
+        const previous = cleanResult?.original;
+        const sameArea = refilter && previous?.width === original.width && previous.height === original.height;
+        const markupCleared = hasMarkup(resultMarkup) && !sameArea;
+        const result = await renderResult(original, resultTurns, sameArea ? resultMarkup : createEmptyMarkup());
+        if (isCancelled()) return;
+        showResult(result);
+        if (!refilter || markupCleared) updateMarkupInfo(markupCleared);
+        if (refilter) return;
         showView('result');
         updateQualityCheckNotice();
-        if (resultTurns) setResultTurns(resultTurns);
         // 先載入 PDF 套件：分享必須緊接在使用者點按之後，等下載會被瀏覽器拒絕
         if (canSharePdf) getJsPdfConstructor().catch(() => {});
         window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1986,17 +2042,22 @@ export function initScannerApp() {
         loading.style.display = 'none';
         processBtn.disabled = !cvReady;
         if (processBtnLabel) processBtnLabel.textContent = '裁切圖片';
+        setResultBusy(false);
     }
     function cancelProcessing() {
         processJobId++;
         endProcessing();
     }
 
-    processBtn.addEventListener('click', async () => {
+    processBtn.addEventListener('click', () => processPhoto());
+
+    // 回傳 'done' | 'cancelled' | 'failed'
+    async function processPhoto({ refilter = false } = {}) {
         if (!cvReady) {
             setEngineStatus('影像引擎仍在背景載入，請稍候幾秒再裁切。');
             updateProcessButtonState();
-            return;
+            setResultBusy(false);
+            return 'failed';
         }
         const jobId = ++processJobId;
         const isCancelled = () => jobId !== processJobId;
@@ -2004,7 +2065,7 @@ export function initScannerApp() {
 
         // 稍微延遲以確保瀏覽器有空檔渲染 Loading UI
         await new Promise(resolve => setTimeout(resolve, 50));
-        if (isCancelled()) return;
+        if (isCancelled()) return 'cancelled';
 
         const params = collectProcessParams();
 
@@ -2015,7 +2076,7 @@ export function initScannerApp() {
                 initOpencvWorker(),
                 new Promise(resolve => setTimeout(() => resolve(false), WORKER_READY_WAIT_MS))
             ]);
-            if (isCancelled()) return;
+            if (isCancelled()) return 'cancelled';
             if (workerReady && workerAvailable) {
                 const bitmap = await createImageBitmap(imageObj);
                 const workerRes = await postWorker('process', {
@@ -2025,15 +2086,16 @@ export function initScannerApp() {
                     outputRes: params.outputRes,
                     filters: params.filters
                 }, [bitmap]);
-                // 轉成 data URL 讓 download / share / addToPdf / downloadPdf 那幾個 handler 通用
+                // 轉成 data URL 讓分享 / 儲存 / 加入多頁通用
                 const dataUrl = await blobToDataURL(workerRes.blob);
-                if (isCancelled()) return;
-                showResultCard(dataUrl, workerRes.width, workerRes.height, workerRes.blob.size);
+                if (isCancelled()) return 'cancelled';
+                await showResultCard({ dataUrl, size: workerRes.blob.size, width: workerRes.width, height: workerRes.height }, refilter, isCancelled);
+                if (isCancelled()) return 'cancelled';
                 endProcessing();
-                return; // 完成
+                return 'done';
             }
         } catch (err) {
-            if (isCancelled()) return;
+            if (isCancelled()) return 'cancelled';
             console.warn('Worker 處理失敗，改用主緒 pipeline', err);
         }
 
@@ -2139,7 +2201,7 @@ export function initScannerApp() {
             const yieldToUI = () => new Promise(r => setTimeout(r, 0));
 
             await yieldToUI();
-            if (isCancelled()) return;
+            if (isCancelled()) return 'cancelled';
 
             // --------------------------------------------------
             // 步驟 3a：自動白平衡 (Gray-world) — 讓紙張回到中性白
@@ -2270,16 +2332,18 @@ export function initScannerApp() {
             // --------------------------------------------------
             // 步驟 8：輸出結果至畫布與清理記憶體
             // --------------------------------------------------
-            if (isCancelled()) return;
+            if (isCancelled()) return 'cancelled';
             if (cornerRadii) imageFilters.fillRoundedCorners(finalResult, cornerRadii);
             const outputCanvas = document.getElementById('offscreenCanvas');
             cv.imshow(outputCanvas, finalResult);
-            showResultCard(outputCanvas.toDataURL('image/jpeg', 0.95), finalW, finalH);
+            await showResultCard({ dataUrl: outputCanvas.toDataURL('image/jpeg', 0.95), width: finalW, height: finalH }, refilter, isCancelled);
+            return isCancelled() ? 'cancelled' : 'done';
 
         } catch(err) {
-            if (isCancelled()) return;
+            if (isCancelled()) return 'cancelled';
             console.error("OpenCV Processing Error:", err);
             alert("處理圖片時發生錯誤！");
+            return 'failed';
         } finally {
             disposeCvResources(
                 src, srcTri, dstTri, perspectiveTransform, warped, baseEnhanced,
@@ -2288,7 +2352,7 @@ export function initScannerApp() {
             );
             if (!isCancelled()) endProcessing();
         }
-    });
+    }
 
     // ==========================================
     // 6. 檔案匯出與多頁 PDF 管理
@@ -2304,20 +2368,6 @@ export function initScannerApp() {
         return parseFloat((bytes / Math.pow(k, i)).toFixed(dm)) + ' ' + sizes[i];
     }
 
-
-    // 處理下載圖片邏輯
-    downloadJpgBtn.addEventListener('click', () => {
-        const dataUrl = document.getElementById('resultImage').src;
-        if (!dataUrl || (!dataUrl.startsWith('data:image') && !dataUrl.startsWith('blob:'))) return;
-
-        fetch(dataUrl)
-            .then(res => res.blob())
-            .then(blob => {
-                setResultSize(blob.size);
-                downloadBlob(blob, getScanFileName('jpg'));
-                resultSaved = true;
-            });
-    });
 
     // ---------- 分享檔案 (Web Share API) ----------
     // 分享被拒絕 (NotAllowedError) 有兩種可能，處理方式不同：
@@ -2388,24 +2438,32 @@ export function initScannerApp() {
         return src.startsWith('data:image') || src.startsWith('blob:') ? src : '';
     }
 
+    // 目前的結果做成使用者選的格式
+    async function createResultFile(dataUrl, format, fileName) {
+        if (format === 'pdf') return pdfToFile(await createA4Pdf([await loadImageFromDataUrl(dataUrl)]), fileName);
+        const blob = await (await fetch(dataUrl)).blob();
+        return new File([blob], fileName, { type: 'image/jpeg' });
+    }
+
     shareBtn.addEventListener('click', async () => {
         const dataUrl = getResultDataUrl();
         if (!dataUrl) return;
-        const fileName = getScanFileName('jpg');
-        const shared = await shareFile([fileName, dataUrl], async () => {
-            const blob = await (await fetch(dataUrl)).blob();
-            return new File([blob], fileName, { type: 'image/jpeg' });
-        });
+        const format = exportFormat, fileName = getScanFileName(format);
+        const shared = await shareFile([fileName, dataUrl], () => createResultFile(dataUrl, format, fileName));
         if (shared && dataUrl === getResultDataUrl()) resultSaved = true;
     });
 
-    sharePdfBtn.addEventListener('click', async () => {
+    saveBtn.addEventListener('click', async () => {
         const dataUrl = getResultDataUrl();
         if (!dataUrl) return;
-        const fileName = getScanFileName('pdf');
-        const shared = await shareFile([fileName, dataUrl], async () =>
-            pdfToFile(await createA4Pdf([await loadImageFromDataUrl(dataUrl)]), fileName));
-        if (shared && dataUrl === getResultDataUrl()) resultSaved = true;
+        const fileName = getScanFileName(exportFormat);
+        try {
+            downloadBlob(await createResultFile(dataUrl, exportFormat, fileName), fileName);
+            if (dataUrl === getResultDataUrl()) resultSaved = true;
+        } catch (err) {
+            console.error('儲存失敗', err);
+            alert('儲存時發生錯誤，請稍後再試。');
+        }
     });
 
     // 處理加入多頁文件邏輯
@@ -2623,20 +2681,6 @@ export function initScannerApp() {
     btnPreviewPdfCart.addEventListener('click', () => setPreviewOpen(true));
     btnClosePreview.addEventListener('click', () => setPreviewOpen(false));
 
-    // 處理單張下載 PDF 邏輯
-    downloadPdfBtn.addEventListener('click', async () => {
-        const dataUrl = getResultDataUrl();
-        if (!dataUrl) return;
-        try {
-            const pdf = await createA4Pdf([await loadImageFromDataUrl(dataUrl)]);
-            pdf.save(getScanFileName('pdf'));
-            if (dataUrl === getResultDataUrl()) resultSaved = true;
-        } catch (err) {
-            console.error('PDF 匯出失敗', err);
-            alert('匯出 PDF 時發生錯誤，請稍後再試。');
-        }
-    });
-
     // 處理重新調整邏輯
     reeditBtn.addEventListener('click', backToEditor);
 
@@ -2659,7 +2703,7 @@ export function initScannerApp() {
     if (btnNextScan) {
         btnNextScan.addEventListener('click', () => {
             if (!resultSaved) {
-                const proceed = window.confirm('這張還沒下載也沒加入多頁，直接下一張就沒了。要繼續嗎？');
+                const proceed = window.confirm('這張還沒儲存、分享或加入多頁，直接下一張就沒了。要繼續嗎？');
                 if (!proceed) return;
             }
             finishPhoto();

@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
-import { DATE, download, openApp, scan, watchPage } from './helpers.js';
+import { DATE, download, openApp, saveAs, scan, watchPage } from './helpers.js';
 
 const countPages = async file => (await readFile(await file.path(), 'latin1')).match(/\/Type \/Page\b(?!s)/g)?.length;
 
@@ -8,9 +8,9 @@ test.beforeEach(({ page }) => openApp(page));
 
 test('檔名：預設名稱與自訂名稱', async ({ page }) => {
     await scan(page);
-    expect((await download(page, () => page.click('#downloadJpgBtn'))).suggestedFilename()).toBe(`掃描_${DATE}.jpg`);
+    expect((await download(page, () => saveAs(page, 'jpg'))).suggestedFilename()).toBe(`掃描_${DATE}.jpg`);
     await page.fill('#resultFileName', '身分證');
-    expect((await download(page, () => page.click('#downloadPdfBtn'))).suggestedFilename()).toBe(`身分證_${DATE}.pdf`);
+    expect((await download(page, () => saveAs(page, 'pdf'))).suggestedFilename()).toBe(`身分證_${DATE}.pdf`);
 });
 
 test('檔名：掃描反面時沿用，換一份文件時清空', async ({ page }) => {
@@ -68,7 +68,7 @@ test.describe('匯出後再掃新的一份', () => {
         expect(chooser).toBeTruthy(); // 選完直接打開相簿，不用再按一次
         await expect(page.locator('#pdfPageCount')).toHaveText('0');
         await scan(page);
-        expect((await download(page, () => page.click('#downloadJpgBtn'))).suggestedFilename()).toBe(`掃描_${DATE}.jpg`);
+        expect((await download(page, () => saveAs(page, 'jpg'))).suggestedFilename()).toBe(`掃描_${DATE}.jpg`);
     });
 
     test('接在上一份後面：保留頁面和檔名，而且只問一次', async ({ page }) => {

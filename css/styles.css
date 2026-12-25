@@ -308,7 +308,7 @@ button, label, select, input { touch-action: manipulation; }
 .snap-toast.is-hidden { display: none; }
 body.editor-active .update-toast { display: none; }
 /* 編輯頁：放在照片下緣，不蓋住方向鍵和按鈕 */
-body.editor-active #snapToast { bottom: 134px; }
+body.editor-active .snap-toast { bottom: 134px; }
 #snapToast .snap-toast-action {
     min-height: 44px;
     padding: 4px 12px;
@@ -606,23 +606,90 @@ body.canvas-pointer-active #detectionAlgo {
     background: rgba(0, 0, 0, 0.75);
     border: 1px solid rgba(255, 255, 255, 0.6);
 }
-.result-actions {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 8px;
-    margin-top: 15px;
+.result-view h2 { margin-bottom: 4px; }
+.result-picture {
+    position: relative;
+    margin-bottom: 8px;
+    text-align: center;
 }
-/* 結果的編輯工具：一排三個，字多的寬一點 */
+.result-picture .spinner {
+    display: none;
+    position: absolute;
+    top: calc(50% - 16px);
+    left: calc(50% - 16px);
+    width: 32px;
+    height: 32px;
+    box-sizing: border-box;
+}
+#resultCard.is-busy .spinner { display: block; }
+#resultCard.is-busy #resultImage { opacity: 0.45; }
+.result-controls {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 10px;
+}
+.result-controls .algo-group { flex: none; }
+/* 圖示在上、文字在下，一排放得下四個 */
 .result-tools {
-    grid-column: 1 / -1;
     display: grid;
-    grid-template-columns: 4fr 3fr 3fr;
+    grid-template-columns: repeat(4, 1fr);
     gap: 8px;
 }
-.result-tools .result-action {
-    padding: 12px 4px;
-    gap: 5px;
+.tool-btn {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    width: 100%;
+    min-height: 52px;
+    margin: 0;
+    padding: 6px 2px;
+    font-size: 0.8rem;
+    white-space: nowrap;
 }
+.result-next {
+    display: grid;
+    grid-template-columns: 5fr 3fr;
+    gap: 8px;
+}
+/* 固定在畫面底部的分享／儲存 */
+.export-bar {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 800;
+    display: flex;
+    gap: 8px;
+    padding: 8px 22px;
+    padding-bottom: calc(8px + env(safe-area-inset-bottom));
+    background: var(--card-bg);
+    border-top: 1px solid var(--border-color);
+    box-shadow: 0 -4px 12px rgba(0, 0, 0, 0.08);
+}
+.export-bar .algo-group { flex: 0 0 104px; }
+.export-bar .result-action {
+    flex: 1;
+    padding: 12px 4px;
+    white-space: nowrap;
+}
+body.result-active { padding-bottom: calc(74px + env(safe-area-inset-bottom)); }
+/* 右下角是分享／儲存，多頁文件改放右上角 */
+body.result-active .pdf-cart-badge {
+    position: absolute;
+    top: 14px;
+    right: 18px;
+    bottom: auto;
+}
+body.result-active .pdf-badge-toggle {
+    width: 44px;
+    height: 44px;
+    font-size: 1.25rem;
+}
+body.result-active .snap-toast,
+body.result-active .engine-status { bottom: calc(84px + env(safe-area-inset-bottom)); }
 .queue-bar {
     display: flex;
     align-items: center;
@@ -640,9 +707,8 @@ body.canvas-pointer-active #detectionAlgo {
     min-height: 44px;
     margin: 0;
 }
-/* 檔名欄位：橫跨兩欄 */
+/* 檔名欄位 */
 .file-name {
-    grid-column: 1 / -1;
     display: flex;
     align-items: center;
     gap: 8px;
@@ -675,10 +741,6 @@ body.canvas-pointer-active #detectionAlgo {
     min-height: 48px;
     border-radius: 8px;
     box-sizing: border-box;
-}
-/* 橫跨兩欄 */
-.result-action-wide {
-    grid-column: 1 / -1;
 }
 .result-action.is-hidden {
     display: none;
@@ -984,6 +1046,12 @@ body.markup-open { overflow: hidden; }
         grid-row: 1 / -1;
     }
     .editor-row { align-self: end; }
+    /* 結果頁：圖片放左邊，控制項放右邊 */
+    body.result-active #resultCard {
+        display: grid !important;
+        grid-template-columns: 1fr 340px;
+        gap: 12px;
+    }
     .markup-stage {
         grid-column: 2;
         grid-row: 1 / -1;
@@ -1134,7 +1202,7 @@ button:active:not(:disabled) {
 button:disabled { background-color: var(--border-color); color: var(--text-muted); cursor: not-allowed; opacity: 0.7; }
 
 /* 結果顯示區 */
-#resultImage { max-width: 100%; border-radius: 8px; margin-top: 10px; border: 1px solid var(--border-light); }
+#resultImage { display: block; max-width: 100%; max-height: 42vh; max-height: 42dvh; margin: 0 auto; box-sizing: border-box; border-radius: 8px; border: 1px solid var(--border-light); transition: opacity 0.15s; }
 .data-box { background: var(--border-light); padding: 10px; border-radius: 8px; margin-top: 10px; font-family: monospace; font-size: 1rem; }
 
 #loading { display: none; text-align: center; color: var(--color-accent-text); font-weight: bold; font-size: 0.9rem; margin-bottom: 8px; }
@@ -1364,7 +1432,8 @@ select:focus {
 }
 /* 編輯頁：不蓋住裁切按鈕；按鈕可以按就代表引擎好了，不用再說一次 */
 body.editor-active .engine-status { bottom: 134px; }
-body.editor-active .engine-status.ready { display: none; }
+body.editor-active .engine-status.ready,
+body.result-active .engine-status.ready { display: none; }
 /* 綠框 / 灰框任務狀態面板：改為右上角浮動 toast，避免出現 / 消失時擠壓其他 UI */
 .task-status {
     display: none;
