@@ -202,26 +202,6 @@ button, label, select, input { touch-action: manipulation; }
     text-align: center;
 }
 
-.hint-text {
-    text-align: center;
-    font-size: 0.78rem;
-    color: var(--text-muted);
-    margin-bottom: 8px;
-    display: flex;
-    justify-content: center;
-    align-items: center;
-    gap: 6px;
-    flex-wrap: wrap;
-}
-.hint-step {
-    background: var(--hint-bg);
-    padding: 2px 8px;
-    border-radius: 999px;
-    border: 1px solid var(--border-light);
-}
-.hint-sep {
-    color: var(--border-dark);
-}
 .upload-header {
     margin-bottom: 10px;
 }
@@ -327,6 +307,13 @@ button, label, select, input { touch-action: manipulation; }
 }
 .snap-toast.is-hidden { display: none; }
 body.editor-active .update-toast { display: none; }
+/* 編輯頁：放在照片下緣，不蓋住方向鍵和按鈕 */
+body.editor-active #snapToast { bottom: 134px; }
+#snapToast .snap-toast-action {
+    min-height: 44px;
+    padding: 4px 12px;
+    font-size: 0.85rem;
+}
 .update-toast .snap-toast-action {
     min-height: 36px;
     padding: 4px 12px;
@@ -357,98 +344,42 @@ body.editor-active .update-toast { display: none; }
     from { opacity: 0; transform: translate(-50%, 8px); }
     to { opacity: 1; transform: translate(-50%, 0); }
 }
-.first-time-tip {
-    position: fixed;
-    left: 50%;
-    top: 45%;
-    transform: translate(-50%, -50%);
-    background: var(--card-bg);
-    border: 2px solid var(--color-primary);
-    padding: 18px 22px;
-    border-radius: 14px;
-    box-shadow: 0 12px 32px rgba(0,0,0,0.3);
-    max-width: 320px;
-    z-index: 1000;
-    text-align: center;
-}
-.first-time-tip-body {
-    margin-bottom: 14px;
-    color: var(--text-main);
-    line-height: 1.55;
-    font-size: 0.95rem;
-}
-.first-time-tip-close {
-    background: var(--color-primary);
-    color: #fff;
-    border: none;
-    padding: 10px 24px;
-    border-radius: 8px;
-    cursor: pointer;
-    font-weight: bold;
-}
-.first-time-tip-close:hover {
-    background: var(--color-primary-hover);
-}
-.algo-chip {
-    position: absolute;
-    top: 8px;
-    left: 8px;
-    background: var(--color-primary);
-    color: #fff;
-    padding: 4px 10px;
-    border-radius: 999px;
-    font-size: 0.75rem;
-    font-weight: 600;
-    box-shadow: 0 2px 6px rgba(0,0,0,0.15);
-    opacity: 0;
-    pointer-events: none;
-    transition: opacity 0.3s;
-    z-index: 20;
-}
-.algo-chip.is-visible {
-    opacity: 1;
-}
-.canvas-container {
-    position: relative;
-}
 
 .toolbar-actions {
     display: flex;
-    align-items: center;
-    gap: 4px;
-    flex-wrap: nowrap;
-    min-width: 0;
-}
-.toolbar-actions .button-compact {
-    padding: 6px 6px;
-    font-size: 0.8rem;
-}
-.toolbar-actions .compact-select {
-    flex-shrink: 1;
-    min-width: 0;
-    max-width: 120px;
-    padding: 6px 4px;
-    font-size: 0.8rem;
+    gap: 8px;
 }
 .algo-group {
-    display: inline-flex;
-    border: 1px solid var(--border-dark, #ccc);
+    flex: 1;
+    display: flex;
+    border: 1px solid var(--border-dark);
     border-radius: 6px;
     overflow: hidden;
-    flex-shrink: 0;
 }
 .algo-group .algo-btn {
-    appearance: none;
+    flex: 1;
+    min-height: 44px;
+    margin: 0;
+    padding: 4px 2px;
     background: transparent;
-    border: none;
-    border-left: 1px solid var(--border-dark, #ccc);
-    min-width: 42px;
-    padding: 6px 3px;
-    font-size: 0.78rem;
+    border-left: 1px solid var(--border-dark);
+    border-radius: 0;
+    font-size: 0.85rem;
+    line-height: 1.2;
     color: var(--text-main);
-    cursor: pointer;
-    line-height: 1.1;
-    font-weight: 500;
+}
+/* 進階設定的一列：左邊名稱、右邊選項 */
+.setting {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 8px;
+}
+.setting-label {
+    flex: none;
+    width: 4.2em;
+    font-size: 0.9rem;
+    font-weight: bold;
 }
 .algo-group .algo-btn:first-child {
     border-left: none;
@@ -461,16 +392,11 @@ body.editor-active .update-toast { display: none; }
     opacity: 0.5;
     cursor: not-allowed;
 }
-#btnRetake.button-compact {
-    padding: 6px 6px;
-    font-size: 0.8rem;
-}
 /* 手指好按的大小：高度至少 44px */
 .action-toolbar button {
+    min-width: 48px;
     min-height: 44px;
-}
-.toolbar-actions .icon-btn {
-    min-width: 40px;
+    font-size: 0.9rem;
 }
 .filter-hint-wrap {
     position: relative;
@@ -478,44 +404,84 @@ body.editor-active .update-toast { display: none; }
 #filterActiveHint {
     display: none;
     position: absolute;
-    top: -16px;
+    top: -9px;
     left: 50%;
+    z-index: 1;
     transform: translateX(-50%);
+    padding: 1px 6px;
+    border-radius: 8px;
+    background: var(--color-primary);
+    color: #fff;
     font-size: 0.7rem;
-    color: #ff9800;
+    line-height: 1.2;
     font-weight: bold;
     white-space: nowrap;
+    pointer-events: none;
 }
-.editor-controls {
+/* 照片下方固定高度的一排：提示、提醒或方向鍵輪流顯示 */
+.editor-row {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 48px;
+    flex: none;
+}
+.editor-row > .is-hidden { display: none; }
+.editor-hint {
     display: flex;
     flex-direction: column;
-    gap: 6px;
-    margin-bottom: 6px;
-    flex: 0 0 auto;
+    text-align: center;
+    font-size: 0.85rem;
+    line-height: 1.5;
+    color: var(--text-muted);
+}
+.editor-warning {
+    max-height: 48px;
+    margin: 0;
+    padding: 4px 10px;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+    background: #fff8e1;
+    border: 1px solid #ffc107;
+    color: #6b5200;
+    font-size: 0.8rem;
+    font-weight: normal;
+    line-height: 1.45;
+    text-align: left;
+}
+/* 展開時往上蓋住照片，不推動版面 */
+.editor-warning.is-open {
+    position: absolute;
+    bottom: 0;
+    z-index: 30;
+    display: block;
+    max-height: none;
+}
+.editor-failed {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    font-size: 0.85rem;
+    line-height: 1.4;
+}
+.editor-failed span { flex: 1; }
+.editor-failed button {
+    flex: none;
+    min-height: 44px;
 }
 .nudge-inline {
     display: flex;
-    gap: 4px;
-    align-items: center;
-    flex-wrap: nowrap;
+    gap: 6px;
+    width: 100%;
 }
 .nudge-inline .btn-nudge {
-    flex: 1 1 0;
-    padding: 6px 0;
+    flex: 1;
     min-height: 44px;
-}
-.nudge-step-inline {
-    flex: 0 0 68px;
-    min-width: 0;
-}
-.editor-settings {
-    display: flex;
-    gap: 6px;
-    flex-wrap: nowrap;
-}
-.editor-settings .compact-select {
-    flex: 1 1 0;
-    min-width: 0;
+    margin: 0;
 }
 .compact-select {
     min-height: 44px;
@@ -526,11 +492,6 @@ body.editor-active .update-toast { display: none; }
     width: 100%;
     background: var(--input-bg);
     color: var(--text-main);
-}
-#nudgeStep {
-    padding: 6px 0;
-    text-align: center;
-    appearance: none;
 }
 .snap-panel {
     background: var(--hint-bg);
@@ -548,14 +509,14 @@ body.editor-active .update-toast { display: none; }
     gap: 8px;
     min-height: 40px;
 }
-#floatingControls input[type="checkbox"] {
+.sheet input[type="checkbox"] {
     flex: 0 0 auto;
     width: 20px;
     height: 20px;
     margin: 0;
     accent-color: var(--color-primary);
 }
-#floatingControls .button-panel {
+.sheet .button-panel {
     min-height: 44px;
 }
 #snapStrengthContainer {
@@ -575,20 +536,16 @@ body.editor-active .update-toast { display: none; }
     margin: 0;
 }
 .process-actions {
-    display: flex;
+    display: grid;
+    grid-template-columns: minmax(max-content, 1fr) minmax(max-content, 1fr) minmax(max-content, 2fr);
     gap: 8px;
-    align-items: stretch;
+    white-space: nowrap;
 }
-.process-actions .filter-hint-wrap {
-    flex: 1;
-    display: flex;
-}
-.process-actions .filter-hint-wrap > button {
-    flex: 1;
-    width: 100%;
+.process-actions button {
+    height: 100%;
+    min-height: 48px;
 }
 .button-secondary-action {
-    flex: 1;
     padding: 12px 6px;
     font-size: 0.9rem;
     display: inline-flex;
@@ -596,18 +553,8 @@ body.editor-active .update-toast { display: none; }
     justify-content: center;
     gap: 6px;
 }
-.button-reset {
-    background-color: #ffb47a;
-    color: #4a2b0d;
-    flex: 1;
-    padding: 12px;
-}
-.button-reset:hover {
-    background-color: #ff9f5a;
-}
 .button-process {
-    flex: 2;
-    padding: 12px;
+    padding: 12px 8px;
 }
 .result-meta {
     text-align: center;
@@ -631,17 +578,33 @@ body.canvas-pointer-active #detectionAlgo {
     opacity: 0.4;
     transition: opacity 0.15s ease-out;
 }
-#resultImage.is-zoomed {
+/* 放大檢視：用瀏覽器本身的捲動來移動 */
+.result-viewer {
     position: fixed;
     inset: 0;
-    width: 100vw;
-    height: 100vh;
-    object-fit: contain;
-    background: rgba(0, 0, 0, 0.9);
     z-index: 2000;
-    padding: 20px;
-    box-sizing: border-box;
+    display: grid;
+    overflow: auto;
+    overscroll-behavior: contain;
+    background: rgba(0, 0, 0, 0.92);
+}
+.result-viewer.is-hidden { display: none; }
+.result-viewer img {
+    display: block;
+    max-width: none;
+    margin: auto; /* 比畫面小的方向置中 */
     cursor: zoom-out;
+}
+.result-viewer button {
+    position: fixed;
+    top: calc(12px + env(safe-area-inset-top));
+    right: calc(12px + env(safe-area-inset-right));
+    width: auto;
+    min-height: 44px;
+    margin: 0;
+    padding: 8px 16px;
+    background: rgba(0, 0, 0, 0.75);
+    border: 1px solid rgba(255, 255, 255, 0.6);
 }
 .result-actions {
     display: grid;
@@ -847,9 +810,30 @@ body.canvas-pointer-active #detectionAlgo {
     gap: 8px;
 }
 .choice-buttons button { min-height: 48px; }
+.pdf-delete-btn {
+    isolation: isolate;
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    width: 44px;
+    height: 44px;
+    margin: 0;
+    padding: 0;
+    background: transparent;
+}
+/* 看起來小一點，才不會擋住縮圖；按得到的範圍還是 44px */
+.pdf-delete-btn::before {
+    content: "";
+    position: absolute;
+    inset: 6px;
+    z-index: -1;
+    border-radius: 50%;
+    background: rgba(168, 63, 42, 0.92);
+}
+.modal-header button { min-height: 44px; }
 .pdf-move-btn {
-    width: 40px;
-    min-height: 40px;
+    width: 44px;
+    min-height: 44px;
     padding: 0;
     border: none;
     background: transparent;
@@ -882,7 +866,6 @@ body.canvas-pointer-active #detectionAlgo {
 .markup-panel.is-hidden,
 .markup-tools.is-hidden { display: none; }
 body.markup-open { overflow: hidden; }
-body.markup-open .version-badge { display: none; }
 .markup-tabs {
     display: flex;
     flex: none;
@@ -989,6 +972,18 @@ body.markup-open .version-badge { display: none; }
     .markup-tabs, .markup-tools, .markup-footer { grid-column: 1; }
     .markup-tools { overflow-y: auto; }
     .markup-buttons { flex-wrap: wrap; }
+    /* 編輯頁：照片放左邊，控制項放右邊 */
+    body.editor-active:not(.controls-visible) #editorCard {
+        display: grid !important;
+        grid-template-columns: 1fr 270px;
+        grid-template-rows: auto 1fr auto auto;
+    }
+    #editorCard > * { grid-column: 2; }
+    #editorCard > .canvas-container {
+        grid-column: 1;
+        grid-row: 1 / -1;
+    }
+    .editor-row { align-self: end; }
     .markup-stage {
         grid-column: 2;
         grid-row: 1 / -1;
@@ -999,37 +994,82 @@ body.markup-open .version-badge { display: none; }
     display: none;
 }
 .version-badge {
-    position: fixed;
-    bottom: 8px;
-    right: 12px;
-    font-size: 0.7rem;
-    color: var(--border-dark);
-    z-index: 9999;
-    pointer-events: none;
+    margin-top: 10px;
+    font-size: 0.75rem;
+    text-align: center;
+    color: var(--text-muted);
     font-family: monospace;
 }
 
-body.controls-visible .version-badge { display: none; }
 
-/* Canvas 響應式設定 */
 .canvas-container {
     position: relative;
-    width: 100%;
-    height: 45vh; /* 桌面 fallback，手機用下方 #editorCard 內的規則覆蓋 */
+    flex: 1;
+    min-height: 0;
     display: flex;
     justify-content: center;
     align-items: center;
     overflow: hidden;
-    margin-bottom: 10px;
-    border: 1px solid var(--border-color);
     border-radius: 8px;
     background-color: #222;
 }
-
-/* 編輯頁保持一般卡片流動排版（三階段流程各自獨立） */
-#editorCard {
-    position: relative;
+.magnifier {
+    position: absolute;
+    top: 8px;
+    left: 8px;
+    z-index: 26;
+    width: 112px; /* 與 canvas-editor.js 的 MAGNIFIER_SIZE 相同 */
+    height: 112px;
+    box-sizing: border-box;
+    border: 2px solid #fff;
+    border-radius: 50%;
+    box-shadow: 0 2px 10px rgba(0,0,0,0.5);
+    pointer-events: none;
 }
+.magnifier.is-right {
+    left: auto;
+    right: 8px;
+}
+.magnifier.is-hidden,
+.reset-zoom.is-hidden { display: none; }
+.reset-zoom {
+    position: absolute;
+    right: 8px;
+    bottom: 8px;
+    z-index: 24;
+    width: auto;
+    min-height: 44px;
+    margin: 0;
+    padding: 6px 14px;
+    background: rgba(0, 0, 0, 0.7);
+    border: 1px solid rgba(255, 255, 255, 0.6);
+    font-size: 0.9rem;
+}
+
+/* 編輯頁剛好一個畫面高：照片用掉其他元件剩下的空間，不需要捲動 */
+body.editor-active main {
+    display: flex;
+    flex-direction: column;
+    height: calc(100vh - 20px);
+    height: calc(100dvh - 20px);
+    min-height: 260px;
+}
+body.editor-active #editorCard {
+    flex: 1;
+    min-height: 0;
+    margin: 0;
+    display: flex !important; /* 蓋過 showView() 設定的 block */
+    flex-direction: column;
+    gap: 8px;
+}
+/* 打開面板時只留照片，縮到面板上方，調整時看得到整張 */
+body.editor-active.controls-visible main {
+    min-height: 0;
+    height: calc(44vh - 20px);
+    height: calc(44dvh - 20px);
+}
+body.controls-visible #editorCard > :not(.canvas-container),
+body.controls-visible .queue-bar { display: none !important; }
 canvas {
     display: block;
     max-width: 100%;
@@ -1152,7 +1192,6 @@ button:disabled { background-color: var(--border-color); color: var(--text-muted
     gap: 8px;
 }
 .icon-text-btn svg { display: block; flex-shrink: 0; }
-/* .hint-text 已於上方重新定義 */
 .source-quality-note {
     display: none;
     background: var(--hint-bg);
@@ -1198,7 +1237,7 @@ select:focus {
 }
 
 /* 懸浮控制面板 */
-#floatingControls {
+.sheet {
     position: fixed;
     bottom: 0;
     left: 0;
@@ -1213,17 +1252,15 @@ select:focus {
     z-index: 1000;
     box-sizing: border-box;
     max-height: 56vh; /* 留空間看得到照片預覽 */
+    max-height: 56dvh;
     overflow-y: auto;
     transform: translateY(100%);
     visibility: hidden; /* 收起時不讓鍵盤或螢幕報讀器選到 */
     transition: transform 0.3s ease-out, visibility 0.3s;
 }
-#floatingControls.visible {
+.sheet.visible {
     transform: translateY(0);
     visibility: visible;
-}
-body.controls-visible {
-    padding-bottom: 56vh; /* 預留空間避免內容被覆蓋 */
 }
 
 /* 掃描動畫教學區 */
@@ -1255,20 +1292,11 @@ body.controls-visible {
     100% { top: 68px; opacity: 0; }
 }
 
-/* 頂部工具列：不橫向捲動，一頁式呈現 */
 .action-toolbar {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 6px;
-    margin-bottom: 12px;
-    padding-top: 18px; /* 預留上方提示文字空間 */
-    margin-top: -18px; /* 抵銷 padding 帶來的位移 */
-    padding-bottom: 4px; /* 防止陰影被裁切 */
-    flex-wrap: nowrap;
-}
-.action-toolbar > .button-compact {
-    flex-shrink: 0;
+    gap: 8px;
 }
 
 /* 載入動畫 (Spinner) */
@@ -1334,6 +1362,9 @@ body.controls-visible {
 .engine-status.warning .spinner {
     display: none;
 }
+/* 編輯頁：不蓋住裁切按鈕；按鈕可以按就代表引擎好了，不用再說一次 */
+body.editor-active .engine-status { bottom: 134px; }
+body.editor-active .engine-status.ready { display: none; }
 /* 綠框 / 灰框任務狀態面板：改為右上角浮動 toast，避免出現 / 消失時擠壓其他 UI */
 .task-status {
     display: none;
@@ -1426,10 +1457,6 @@ body.controls-visible {
 @keyframes task-progress-slide {
     0% { transform: translateX(-110%); }
     100% { transform: translateX(250%); }
-}
-/* 很窄的手機：工具列分成兩排 */
-@media (max-width: 339px) {
-    .action-toolbar { flex-wrap: wrap; }
 }
 @media (prefers-color-scheme: dark) {
     .engine-status.ready {
