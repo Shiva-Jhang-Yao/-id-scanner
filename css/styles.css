@@ -279,6 +279,96 @@ button, label, select, input { touch-action: manipulation; }
     font-weight: 600;
     letter-spacing: 0.3px;
 }
+/* 證件正反面 */
+.card-mode-entry {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 3px;
+    width: 100%;
+    margin: 0 0 14px;
+    padding: 10px 8px;
+}
+.card-mode-entry span {
+    color: var(--text-muted);
+    font-size: 0.8rem;
+    font-weight: normal;
+}
+#cardModeCard .upload-header button { min-height: 44px; }
+.card-mode-hint {
+    margin: 0 0 12px;
+    min-height: 3em; /* 文字變短時，下面的按鈕不會移動 */
+    font-size: 0.95rem;
+    line-height: 1.5;
+}
+.card-sides {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+    max-width: 480px;
+    margin: 0 auto 12px;
+}
+.card-side { min-width: 0; }
+.card-side-picture {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    aspect-ratio: 85.6 / 54;
+    border: 2px dashed var(--border-dark);
+    border-radius: 10px;
+    background: var(--hint-bg);
+    font-size: 2rem;
+    overflow: hidden;
+}
+.card-side-picture span { opacity: 0.4; }
+.card-side-picture img {
+    display: none;
+    max-width: 100%;
+    max-height: 100%;
+}
+.card-side.is-current .card-side-picture {
+    border: 3px solid var(--color-primary);
+}
+.card-side.is-current .card-side-picture span { opacity: 1; }
+.card-side.is-filled .card-side-picture { border-style: solid; }
+.card-side.is-filled .card-side-picture span { display: none; }
+.card-side.is-filled .card-side-picture img { display: block; }
+.card-side-label {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 44px;
+    margin-top: 4px;
+    font-weight: 600;
+}
+.card-side:not(.is-filled) .card-side-label button.is-hidden { display: none; }
+.card-side-label button {
+    min-width: 56px;
+    min-height: 44px;
+}
+#cardCapture, #cardExport {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin-top: 10px;
+}
+#cardCapture.is-hidden, #cardExport.is-hidden, #cardCapture .is-hidden { display: none; }
+.card-camera {
+    margin: 0;
+    padding: 14px 10px;
+}
+.card-camera .camera-icon { font-size: 2.2rem; margin-bottom: 4px; }
+#cardCapture .btn-secondary { flex: none; min-height: 48px; margin: 0; }
+.card-export-actions {
+    display: flex;
+    gap: 8px;
+}
+/* 掃描證件時，結果頁只需要「這一面完成」；檔名和匯出在最後 */
+#cardSideDoneBtn,
+body.card-mode .export-bar > :not(#cardSideDoneBtn),
+body.card-mode .result-next,
+body.card-mode #resultCard .file-name { display: none; }
+body.card-mode #cardSideDoneBtn { display: block; }
 .camera-permission-hint {
     margin: -4px 0 8px;
     font-size: 0.72rem;
@@ -1046,6 +1136,19 @@ body.markup-open { overflow: hidden; }
         grid-row: 1 / -1;
     }
     .editor-row { align-self: end; }
+    /* 證件正反面：兩面放左邊，按鈕放右邊 */
+    body.card-mode:not(.editor-active):not(.result-active) #cardModeCard {
+        display: grid !important;
+        grid-template-columns: 1fr 1fr;
+        column-gap: 16px;
+        align-items: start;
+    }
+    #cardModeCard > .upload-header,
+    #cardModeCard > .card-mode-hint,
+    #cardModeCard > .source-quality-note { grid-column: 1 / -1; }
+    .card-mode-hint { min-height: 0; }
+    .card-sides { width: 100%; }
+    #cardCapture, #cardExport { margin-top: 0; }
     /* 結果頁：圖片放左邊，控制項放右邊 */
     body.result-active #resultCard {
         display: grid !important;

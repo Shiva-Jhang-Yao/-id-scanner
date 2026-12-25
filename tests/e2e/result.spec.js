@@ -118,7 +118,7 @@ for (const [width, height] of [[320, 568], [390, 664], [740, 340], [1280, 720]])
         await openApp(page);
         await scan(page);
         for (const id of ['#exportFormat', '#shareBtn', '#saveBtn']) await expect(page.locator(id)).toBeInViewport({ ratio: 1 });
-        expect(await page.evaluate(() => [...document.querySelectorAll('#resultCard button')].filter((el) => {
+        expect(await page.evaluate(() => [...document.querySelectorAll('#resultCard button')].filter(el => el.offsetParent).filter((el) => {
             const { width, height, left, right } = el.getBoundingClientRect();
             return width < 44 || height < 44 || left < 0 || right > innerWidth || el.scrollWidth > el.clientWidth + 1;
         }).map(el => el.id || el.textContent))).toEqual([]);

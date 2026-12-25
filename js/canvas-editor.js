@@ -12,6 +12,7 @@ import { createBackNavigation } from './navigation.js';
 import { createEmptyMarkup, getWatermarkLabel, hasMarkup, renderMarkup, rotateImage, rotateMarkup } from './markup.js';
 import { createMarkupEditor } from './markup-editor.js';
 import { buildFileName, getDateSuffix } from './file-name.js';
+import { createCardMode, SIDE_NAMES } from './card-mode.js';
 
 export function initScannerApp() {
     // ==========================================
@@ -58,7 +59,7 @@ export function initScannerApp() {
     const btnRetake = document.getElementById('btnRetake');
     const btnUndo = document.getElementById('btnUndo');
     const btnRedo = document.getElementById('btnRedo');
-    const uploadButtons = Array.from(uploadCard.querySelectorAll('button'));
+    const uploadButtons = [...document.querySelectorAll('#uploadCard button, #cardModeCard button')];
 
     // 吸附力道 UI 控制
     const autoSnapCheckbox = document.getElementById('autoSnap');
@@ -155,6 +156,25 @@ export function initScannerApp() {
     // ==========================================
     const state = createAppState();
 
+    // 證件正反面模式：和一般掃描用同樣的編輯頁和結果頁，掃好的兩面另外存放
+    let nameBeforeCardMode = '';
+    const cardMode = createCardMode({
+        pickPhoto: source => (source === 'camera' ? cameraInput : galleryInput).click(),
+        onStart: () => {
+            if (!document.body.classList.contains('card-mode')) nameBeforeCardMode = customFileName;
+            setCustomFileName('');
+            resetFilters();
+            goHome();
+        },
+        onExit: () => {
+            setCustomFileName(nameBeforeCardMode); // 還給還沒匯出的多頁文件
+            goHome();
+        }
+    });
+    for (const input of [cameraInput, galleryInput]) {
+        input.addEventListener('cancel', () => cardMode.cancelReplacing());
+    }
+
     // 右下角浮動 badge：只在有多頁時出現；點按 badge 開合動作選單
     const pdfBadgeToggle = document.getElementById('pdfBadgeToggle');
     const pdfBadgeMenu = document.getElementById('pdfBadgeMenu');
@@ -216,7 +236,7 @@ export function initScannerApp() {
     // 多頁文件匯出後又要加新的一頁：可能是同一份的下一頁，也可能是另一個人的證件。
     // 不能自己猜，否則不同人的證件會混進同一個檔案。使用者取消時回傳 false
     async function chooseDocumentForNextPage() {
-        if (!pagesExported || appendToExported || state.pdfPages.length === 0) return true;
+        if (cardMode.isActive() || !pagesExported || appendToExported || state.pdfPages.length === 0) return true;
         const choice = await askChoice(`上一份文件（${state.pdfPages.length} 頁）已經匯出。接下來這張是？`, [
             { value: 'new', label: '開始新的一份' },
             { value: 'append', label: '接在上一份後面' }
@@ -238,6 +258,7 @@ export function initScannerApp() {
     function getUnsavedWork() {
         const items = [];
         if (state.pdfPages.length) items.push(`已加入的 ${state.pdfPages.length} 頁文件`);
+        if (cardMode.hasUnsaved()) items.push('還沒儲存的證件正反面');
         if (hasUnsavedResult()) items.push('目前這張還沒保存的結果');
         if (queue.waiting.length) items.push(`還沒處理的 ${queue.waiting.length} 張照片`);
         return items.join('、');
@@ -248,7 +269,7 @@ export function initScannerApp() {
     let unloadWarningEnabled = true;
     window.addEventListener('beforeunload', (e) => {
         const hasUnexportedPages = state.pdfPages.length > 0 && !pagesExported;
-        if (!unloadWarningEnabled || (!hasUnexportedPages && !hasUnsavedResult() && !queue.waiting.length)) return;
+        if (!unloadWarningEnabled || (!hasUnexportedPages && !cardMode.hasUnsaved() && !hasUnsavedResult() && !queue.waiting.length)) return;
         e.preventDefault();
         e.returnValue = ''; // 舊版瀏覽器需要
     });
@@ -261,7 +282,7 @@ export function initScannerApp() {
         // 編輯頁滿版時 badge 會擠到裁切按鈕；只在首頁 / 結果頁顯示
         const editorActive = document.getElementById('editorCard').style.display === 'block';
         document.body.classList.toggle('editor-active', editorActive);
-        const shouldShow = state.pdfPages.length > 0 && !editorActive;
+        const shouldShow = state.pdfPages.length > 0 && !editorActive && !cardMode.isActive();
         pdfCart.classList.toggle('is-hidden', !shouldShow);
         if (!shouldShow) closePdfBadgeMenu();
     }
@@ -274,7 +295,9 @@ export function initScannerApp() {
 
     // view: 'home' | 'editor' | 'result'
     function showView(view) {
-        uploadCard.style.display = view === 'home' ? 'block' : 'none';
+        cardMode.render();
+        uploadCard.style.display = view === 'home' && !cardMode.isActive() ? 'block' : 'none';
+        document.getElementById('cardModeCard').style.display = view === 'home' && cardMode.isActive() ? 'block' : 'none';
         editorCard.style.display = view === 'editor' ? 'block' : 'none';
         document.getElementById('resultCard').style.display = view === 'result' ? 'block' : 'none';
         document.body.classList.toggle('result-active', view === 'result');
@@ -353,7 +376,7 @@ export function initScannerApp() {
 
     // ---------- 檔名 ----------
     // 結果頁與多頁預覽共用同一個名稱；只存在記憶體裡，因為可能含有姓名
-    const fileNameFields = ['result', 'pages'].map(key => ({
+    const fileNameFields = ['result', 'pages', 'card'].map(key => ({
         input: document.getElementById(`${key}FileName`),
         suffix: document.getElementById(`${key}FileNameSuffix`)
     }));
@@ -367,7 +390,7 @@ export function initScannerApp() {
     }
     // 掃描另一份文件時清空，避免存成上一份的名稱；還有多頁沒處理完時，視為同一份文件的下一頁
     function resetFileNameForNextDocument() {
-        if (state.pdfPages.length === 0) setCustomFileName('');
+        if (state.pdfPages.length === 0 && !cardMode.isActive()) setCustomFileName('');
     }
     fileNameFields.forEach(({ input }) => {
         input.addEventListener('input', () => setCustomFileName(input.value));
@@ -381,6 +404,8 @@ export function initScannerApp() {
     function goHome({ keepQueue = false } = {}) {
         cancelProcessing();
         imageLoadId++;
+        prepareId++;
+        hideImagePrepStatus();
         hideImageAnalysisStatus();
         if (!keepQueue) {
             queue = { total: 0, waiting: [] };
@@ -406,17 +431,25 @@ export function initScannerApp() {
     const btnSkipPhoto = document.getElementById('btnSkipPhoto');
     const addToPdfLabel = addToPdfBtn.querySelector('span');
     const defaultAddLabel = addToPdfLabel.textContent;
+    const getSideName = () => SIDE_NAMES[cardMode.getCurrentSide()];
     const getQueuePosition = () => `第 ${queue.total - queue.waiting.length}／${queue.total} 張`;
 
     function updateQueueBar() {
         const view = currentView();
-        queueBar.classList.toggle('is-hidden', queue.total < 2 || view === 'home');
-        btnSkipPhoto.classList.toggle('is-hidden', view !== 'editor'); // 結果頁用「下一張」
-        document.getElementById('queueText').textContent = `🖼️ ${getQueuePosition()}`;
+        const isCard = cardMode.isActive();
+        queueBar.classList.toggle('is-hidden', view === 'home' || (queue.total < 2 && !isCard));
+        btnSkipPhoto.classList.toggle('is-hidden', view !== 'editor' || isCard); // 結果頁用「下一張」
+        document.getElementById('queueText').textContent = isCard ? `🪪 證件${getSideName()}` : `🖼️ ${getQueuePosition()}`;
         addToPdfLabel.textContent = queue.waiting.length ? '加入多頁，接著下一張' : defaultAddLabel;
     }
 
     async function openPhotos(files) {
+        if (cardMode.isActive()) {
+            const count = cardMode.getOpenCount();
+            if (!count) return showToast('正反面都有了，要換的話請按「重拍」');
+            if (files.length > count) showToast(`只使用前 ${count} 張照片`);
+            files = files.slice(0, count);
+        }
         queue = { total: files.length, waiting: [...files] };
         await openNextPhoto();
     }
@@ -425,6 +458,7 @@ export function initScannerApp() {
         while (queue.waiting.length) {
             const file = queue.waiting.shift();
             if (await openPhoto(file)) return;
+            if (cardMode.isActive()) return goHome(); // 不能跳過，否則反面會被當成正面
         }
         if (queue.total > 1) finishPhoto(); // 最後一張讀不到
     }
@@ -436,7 +470,7 @@ export function initScannerApp() {
             openNextPhoto();
             return;
         }
-        const showPages = queue.total > 1 && state.pdfPages.length > 0;
+        const showPages = queue.total > 1 && state.pdfPages.length > 0 && !cardMode.isActive();
         goHome();
         if (showPages) setPreviewOpen(true);
     }
@@ -532,15 +566,14 @@ export function initScannerApp() {
         if (resultMarkup.boxes.length) applied.push(`⬛ 已遮蓋 ${resultMarkup.boxes.length} 處`);
         const label = getWatermarkLabel(resultMarkup.watermark);
         if (label) applied.push(`💧 浮水印：${label}`);
-        info.textContent = wasCleared
-            ? '⚠️ 重新裁切後，之前的遮蓋和浮水印已經清除，需要的話請重新加上。'
-            : applied.join('　');
+        if (wasCleared) applied.unshift(`⚠️ 重新裁切後，之前的遮蓋${label ? '' : '和浮水印'}已經清除，需要的話請重新加上。`);
+        info.textContent = applied.join('　');
         info.className = `source-quality-note ${wasCleared ? 'warning' : 'ok'}`;
         info.style.display = info.textContent ? 'block' : 'none';
     }
 
     const syncBackNavigation = createBackNavigation({
-        getDepth: () => ({ home: 0, editor: 1, result: 2 })[currentView()] + (hasOpenPanel() ? 1 : 0),
+        getDepth: () => ({ home: 0, editor: 1, result: 2 })[currentView()] + (cardMode.isActive() ? 1 : 0) + (hasOpenPanel() ? 1 : 0),
         goBack: () => {
             if (markupEditor.isOpen()) return markupEditor.requestClose();
             if (closeTopPanel()) return true;
@@ -548,6 +581,7 @@ export function initScannerApp() {
                 backToEditor();
                 return true;
             }
+            if (currentView() === 'home') return cardMode.requestExit();
             if (!confirmLeaveEditor()) return false;
             goHome();
             return true;
@@ -587,7 +621,7 @@ export function initScannerApp() {
             return false;
         }
     }
-    const sharePagesButtons = [document.getElementById('btnSharePdfPages'), document.getElementById('btnShareCardSheet')];
+    const sharePagesButtons = [document.getElementById('btnSharePdfPages'), document.getElementById('btnShareCardSheet'), document.getElementById('cardShareBtn')];
     let canSharePdf = false;
     // 結果頁的檔案格式；記住上次的選擇
     const EXPORT_FORMAT_KEY = 'exportFormat';
@@ -1321,7 +1355,8 @@ export function initScannerApp() {
         hideImagePrepStatus();
         hideImageAnalysisStatus();
         alert('圖片載入失敗，請重新選取照片。');
-        if (queue.total > 1) finishPhoto();
+        if (cardMode.isActive()) goHome();
+        else if (queue.total > 1) finishPhoto();
     };
 
     // 處理照片選擇的共用邏輯 (加入記憶體防護預縮放)
@@ -1331,10 +1366,13 @@ export function initScannerApp() {
         if (files.length) await openPhotos(files);
     };
 
-    // 回傳是否成功
+    // 回傳是否成功（途中離開也算，因為不需要再處理）
+    let prepareId = 0;
     async function openPhoto(file) {
         cancelProcessing();
-        const position = queue.total > 1 ? getQueuePosition() : '';
+        const id = ++prepareId;
+        const isCard = cardMode.isActive();
+        const position = isCard ? getSideName() : queue.total > 1 ? getQueuePosition() : '';
 
         setImagePrepStatus(position ? `正在讀取${position}` : '正在讀取圖片', '已收到照片，正在解碼並準備預覽。');
         await waitForPaint();
@@ -1346,16 +1384,19 @@ export function initScannerApp() {
                 waitForPaint,
                 formatDimensions
             });
+            if (id !== prepareId) return true;
             state.sourceImageInfo = result.sourceImageInfo;
             state.currentFile = result.file;
-            // 上一張的濾鏡不一定適合這一張，除非使用者指定沿用
-            if (!document.getElementById('chkKeepFilters').checked) resetFilters();
+            // 上一張的濾鏡不一定適合這一張，除非使用者指定沿用；證件的正反面則要一致
+            const keepFilters = document.getElementById('chkKeepFilters').checked || cardMode.getSides().length > 0;
+            if (!keepFilters) resetFilters();
             setImageSourceFromFile(state.currentFile);
             return true;
         } catch (err) {
+            if (id !== prepareId) return true;
             console.error('圖片準備失敗', err);
             hideImagePrepStatus();
-            alert(position ? `${position}無法讀取，已略過。` : '圖片準備失敗，請重新選取照片。');
+            alert(position && !isCard ? `${position}無法讀取，已略過。` : `${position || '圖片'}無法讀取，請重新選取照片。`);
             return false;
         }
     }
@@ -2020,12 +2061,16 @@ export function initScannerApp() {
     async function showResultCard(original, refilter, isCancelled) {
         const previous = cleanResult?.original;
         const sameArea = refilter && previous?.width === original.width && previous.height === original.height;
-        const markupCleared = hasMarkup(resultMarkup) && !sameArea;
-        const result = await renderResult(original, resultTurns, sameArea ? resultMarkup : createEmptyMarkup());
+        const markup = sameArea ? resultMarkup : createEmptyMarkup();
+        // 證件的另一面沿用同樣的浮水印
+        if (!sameArea && cardMode.getWatermark()) markup.watermark = { ...cardMode.getWatermark() };
+        const markupCleared = !sameArea && (resultMarkup.boxes.length > 0 || (hasMarkup(resultMarkup) && !hasMarkup(markup)));
+        const result = await renderResult(original, resultTurns, markup);
         if (isCancelled()) return;
         showResult(result);
         if (!refilter || markupCleared) updateMarkupInfo(markupCleared);
         if (refilter) return;
+        updateCardSideButton();
         showView('result');
         updateQualityCheckNotice();
         // 先載入 PDF 套件：分享必須緊接在使用者點按之後，等下載會被瀏覽器拒絕
@@ -2483,6 +2528,47 @@ export function initScannerApp() {
         // 退回首頁準備掃描下一張；一次選了好幾張時直接接著處理
         finishPhoto();
     });
+
+    // ---------- 證件正反面 ----------
+    const cardSideDoneBtn = document.getElementById('cardSideDoneBtn');
+    function updateCardSideButton() {
+        if (!cardMode.isActive()) return;
+        const next = SIDE_NAMES[cardMode.getNextSide()];
+        cardSideDoneBtn.textContent = `✓ ${getSideName()}完成${next ? `，接著掃${next}` : ''}`;
+    }
+    cardSideDoneBtn.addEventListener('click', () => {
+        const dataUrl = getResultDataUrl();
+        if (!dataUrl) return;
+        const { turns, original: { width, height } } = cleanResult;
+        const side = turns % 2 ? { dataUrl, width: height, height: width } : { dataUrl, width, height };
+        cardMode.setCurrentSide(side, resultMarkup.watermark);
+        resultSaved = true;
+        const hasNextPhoto = queue.waiting.length > 0;
+        finishPhoto();
+        // 一定要緊接在點按之後，瀏覽器才會允許打開相機
+        if (!hasNextPhoto && cardMode.shouldContinueWithCamera()) cameraInput.click();
+    });
+
+    const cardSaveBtn = document.getElementById('cardSaveBtn'), cardShareBtn = document.getElementById('cardShareBtn');
+    async function exportCard(deliver) {
+        const sides = cardMode.getSides(), fileName = buildFileName(customFileName, '證件影本', 'pdf');
+        const createFile = async () => pdfToFile(await createCardSheetPdf(await loadPages(sides.map(side => side.dataUrl))), fileName);
+        cardSaveBtn.disabled = cardShareBtn.disabled = true;
+        try {
+            if (await deliver(createFile, fileName, sides)) cardMode.markExported(sides);
+        } catch (err) {
+            console.error('PDF 匯出失敗', err);
+            alert('匯出 PDF 時發生錯誤，請稍後再試。');
+        } finally {
+            cardSaveBtn.disabled = cardShareBtn.disabled = false;
+        }
+    }
+    cardSaveBtn.addEventListener('click', () => exportCard(async (createFile, fileName) => {
+        downloadBlob(await createFile(), fileName);
+        return true;
+    }));
+    cardShareBtn.addEventListener('click', () => exportCard((createFile, fileName, sides) =>
+        shareFile([fileName, ...sides.map(side => side.dataUrl)], createFile)));
 
     // 處理清空多頁文件邏輯
     [btnClearPdfCart, document.getElementById('btnPreviewClear')].forEach(btn => btn.addEventListener('click', () => {
