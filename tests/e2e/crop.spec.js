@@ -22,7 +22,10 @@ for (const [label, ratio] of [['證件', 1.586], ['名片', 90 / 54], ['A4', 1.4
 
 test('裁切：手動選擇比例優先於自動判斷', async ({ page }) => {
     await loadPhoto(page, await createPhoto(page, CARD));
+    await page.click('#openAdvancedBtn');
     await page.selectOption('#aspectRatio', '1.414');
+    await page.click('#closeAdvancedBtn');
+    await expect(page.locator('#ratioHint')).toContainText('A4');
     await crop(page);
     const { width, height } = await readRegion(page, await resultSrc(page), [0, 0, 1, 1]);
     expect(Math.abs(width / height / 1.414 - 1)).toBeLessThan(0.01);

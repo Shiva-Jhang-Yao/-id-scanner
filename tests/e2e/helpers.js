@@ -20,7 +20,6 @@ export function watchPage(page) {
 }
 
 export async function openApp(page, url = '/') {
-    await page.addInitScript(() => localStorage.setItem('nudgeTutorialSeen', '1'));
     await page.goto(url);
     await waitForEngine(page);
 }
@@ -55,6 +54,14 @@ export async function loadPhoto(page, buffer) {
     await page.setInputFiles('#galleryInput', { name: 'photo.jpg', mimeType: 'image/jpeg', buffer });
     await page.waitForFunction(() => document.getElementById('imageAnalysisTitle').textContent === '分析完成', null, { timeout: 40_000 });
 }
+
+// 照片上的位置（照片像素）→ 編輯頁上的畫面座標
+export async function photoToScreen(page, [x, y], { width, height } = CARD) {
+    const box = await page.locator('#canvas').boundingBox();
+    return [box.x + x / width * box.width, box.y + y / height * box.height];
+}
+
+export const tapPhoto = async (page, point, size) => page.mouse.click(...await photoToScreen(page, point, size));
 
 export async function crop(page) {
     await page.click('#processBtn');

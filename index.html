@@ -84,6 +84,9 @@
             </div>
             <div class="privacy-note">🔒 全程在你的手機處理，照片不會上傳任何伺服器</div>
         </div>
+        <div class="version-badge">
+            v2.15.0
+        </div>
     </div>
 
     <!-- 通用 toast (自動吸附提示 / 未來其他訊息) -->
@@ -94,21 +97,15 @@
         <button class="snap-toast-action snap-toast-off" id="snapToastDisable" type="button">關掉</button>
     </div>
 
+    <!-- 一般的短暫提示，由 showToast() 填入 -->
+    <div id="appToast" class="snap-toast is-hidden" role="status" aria-live="polite"></div>
+
     <!-- 有新版本可用；編輯照片時不顯示，避免擋到操作 -->
     <div id="updateToast" class="snap-toast update-toast is-hidden" role="status" aria-live="polite">
         <span class="snap-toast-icon">✨</span>
         <span class="snap-toast-text">有新版本可以使用</span>
         <button class="snap-toast-action" id="updateToastApply" type="button">更新</button>
         <button class="snap-toast-action snap-toast-off" id="updateToastLater" type="button">稍後</button>
-    </div>
-
-    <div id="firstTimeTip" class="first-time-tip is-hidden" role="dialog" aria-modal="true">
-        <div class="first-time-tip-body">
-            <strong>👋 兩段式選點</strong><br>
-            點角點先「選取」→ 再點同一個角才能拖曳。<br>
-            也可以用下方方向鍵慢慢微調。
-        </div>
-        <button class="first-time-tip-close" id="firstTimeTipClose">知道了</button>
     </div>
 
     <!-- 從相簿一次選了好幾張時，顯示處理到第幾張 -->
@@ -133,16 +130,13 @@
                         <path d="M20 9H9a5 5 0 0 0 0 10h3"/>
                     </svg>
                 </button>
-                <div id="detectionAlgo" class="algo-group" role="radiogroup" aria-label="自動偵測演算法">
-                    <button type="button" class="algo-btn is-active" role="radio" aria-checked="true" data-algo="auto" title="同時跑三種演算法，自動挑分數最高">自動</button>
-                    <button type="button" class="algo-btn" role="radio" aria-checked="false" data-algo="canny-hough" title="Canny + Hough：適合邊界筆直的證件">直邊</button>
-                    <button type="button" class="algo-btn" role="radio" aria-checked="false" data-algo="canny-contour" title="Canny + 輪廓多邊形：適合背景乾淨、外框明顯">外框</button>
-                    <button type="button" class="algo-btn" role="radio" aria-checked="false" data-algo="ransac" title="RANSAC 直線擬合：適合背景雜訊多">雜訊多</button>
-                </div>
             </div>
+            <button id="openAdvancedBtn" class="button-compact button-muted" title="抓邊方式、裁切比例、輸出畫質、自動吸附">進階</button>
         </div>
         <div class="canvas-container">
             <canvas id="canvas"></canvas>
+            <canvas id="magnifier" class="magnifier is-hidden" aria-hidden="true"></canvas>
+            <button id="btnResetZoom" class="reset-zoom is-hidden" type="button">還原大小</button>
             <div id="imageAnalysisStatus" class="task-status" role="status" aria-live="polite" aria-hidden="true">
                 <div class="spinner"></div>
                 <div class="task-status-copy">
@@ -152,17 +146,18 @@
                 </div>
             </div>
         </div>
-        <div class="hint-text">
-            <span class="hint-step">1. 點角/邊 → 選取</span>
-            <span class="hint-sep">·</span>
-            <span class="hint-step">2. 再拖或用方向鍵微調</span>
-        </div>
-        <div id="sourceImageNotice" class="source-quality-note"></div>
-        <div id="qualityCheckNotice" class="source-quality-note"></div>
-
-        <div class="editor-controls">
-            <!-- 方向鍵：橫向精簡排列 -->
-            <div class="nudge-inline">
+        <!-- 固定高度，一次只顯示一種：內容改變時，照片才不會在手指底下移動 -->
+        <div class="editor-row">
+            <div id="editorHint" class="editor-hint">
+                <span>拖曳紅點或藍點調整範圍，兩指可以放大</span>
+                <span id="ratioHint"></span>
+            </div>
+            <button id="qualityCheckNotice" class="editor-warning is-hidden" type="button" aria-expanded="false"></button>
+            <div id="detectFailedNotice" class="editor-failed is-hidden">
+                <span>沒有找到文件邊緣，請拖曳四個紅點</span>
+                <button id="btnTryOtherDetect" class="button-compact button-muted" type="button">換個方式抓邊</button>
+            </div>
+            <div id="nudgeRow" class="nudge-inline is-hidden">
                 <button id="btnLeft" class="btn-nudge" aria-label="向左微調">
                     <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                         <polyline points="15 6 9 12 15 18"/>
@@ -183,38 +178,21 @@
                         <polyline points="9 6 15 12 9 18"/>
                     </svg>
                 </button>
-                <select id="nudgeStep" aria-label="每次微調的距離" class="compact-select nudge-step-inline">
-                    <option value="1">1px</option>
-                    <option value="5" selected>5px</option>
-                    <option value="10">10px</option>
-                    <option value="50">50px</option>
-                </select>
-            </div>
-            <!-- 裁切設定：橫向 -->
-            <div class="editor-settings">
-                <select id="aspectRatio" aria-label="裁切比例" class="compact-select">
-                    <option value="auto">🎯 自動比例</option>
-                    <option value="1.586">💳 證件 (1.586:1)</option>
-                    <option value="1.667">📇 名片 (90 × 54 mm)</option>
-                    <option value="1.414">📄 A4 (1.414:1)</option>
-                    <option value="1.333">📸 4:3 照片</option>
-                    <option value="1.778">📺 16:9 螢幕</option>
-                    <option value="0">✂️ 自由比例</option>
-                </select>
-                <select id="outputResolution" aria-label="輸出解析度" class="compact-select">
-                    <option value="0">🌟 目前載入畫質</option>
-                    <option value="1920">📱 高畫質 1920px</option>
-                    <option value="1080">💻 標準 1080px</option>
-                    <option value="800">🌐 網路 800px</option>
-                </select>
             </div>
         </div>
 
         <div id="loading">⏳ 處理中...</div>
         <div class="process-actions">
+            <button id="btnRotate" class="button-muted icon-text-btn button-secondary-action">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M21 12a9 9 0 1 1-3-6.7"/>
+                    <polyline points="21 4 21 10 15 10"/>
+                </svg>
+                <span>旋轉</span>
+            </button>
             <div class="filter-hint-wrap">
                 <span id="filterActiveHint">✨ 已套用</span>
-                <button id="openFiltersBtn" class="button-info icon-text-btn button-secondary-action">
+                <button id="openFiltersBtn" class="button-muted icon-text-btn button-secondary-action">
                     <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                         <circle cx="6" cy="6" r="3"/>
                         <circle cx="18" cy="18" r="3"/>
@@ -224,13 +202,6 @@
                     <span>濾鏡</span>
                 </button>
             </div>
-            <button id="btnRotate" class="button-muted icon-text-btn button-secondary-action">
-                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M21 12a9 9 0 1 1-3-6.7"/>
-                    <polyline points="21 4 21 10 15 10"/>
-                </svg>
-                <span>旋轉</span>
-            </button>
             <button id="processBtn" class="button-process icon-text-btn">
                 <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <path d="M8 4H4v4"/>
@@ -345,7 +316,7 @@
     </div>
 
     <!-- 懸浮控制面板 -->
-    <div id="floatingControls">
+    <div id="floatingControls" class="sheet">
         <div class="filter-header">
             <div>
                 <h2 class="filter-title">🎨 調整影像</h2>
@@ -405,7 +376,54 @@
             <input type="range" id="slider_sharp" min="0" max="200" value="100">
             <span class="val" id="val_sharp">1.0</span>
         </div>
+    </div>
 
+    <!-- 進階設定：平常用不到，抓邊不準或有特別需求時才打開 -->
+    <div id="advancedPanel" class="sheet">
+        <div class="filter-header">
+            <h2 class="filter-title">⚙️ 進階設定</h2>
+            <button id="closeAdvancedBtn" class="button-panel button-auto">🔽 收起</button>
+        </div>
+        <div class="setting">
+            <span id="detectionLabel" class="setting-label">抓邊方式</span>
+            <div id="detectionAlgo" class="algo-group" role="radiogroup" aria-labelledby="detectionLabel">
+                <button type="button" class="algo-btn is-active" role="radio" aria-checked="true" data-algo="auto">自動</button>
+                <button type="button" class="algo-btn" role="radio" aria-checked="false" data-algo="canny-hough">直線邊</button>
+                <button type="button" class="algo-btn" role="radio" aria-checked="false" data-algo="canny-contour">乾淨背景</button>
+                <button type="button" class="algo-btn" role="radio" aria-checked="false" data-algo="ransac">雜亂背景</button>
+            </div>
+        </div>
+        <label class="setting">
+            <span class="setting-label">裁切比例</span>
+            <select id="aspectRatio" class="compact-select">
+                <option value="auto">🎯 自動比例</option>
+                <option value="1.586">💳 證件 (1.586:1)</option>
+                <option value="1.667">📇 名片 (90 × 54 mm)</option>
+                <option value="1.414">📄 A4 (1.414:1)</option>
+                <option value="1.333">📸 4:3 照片</option>
+                <option value="1.778">📺 16:9 螢幕</option>
+                <option value="0">✂️ 自由比例</option>
+            </select>
+        </label>
+        <label class="setting">
+            <span class="setting-label">輸出畫質</span>
+            <select id="outputResolution" class="compact-select">
+                <option value="0">🌟 目前載入畫質</option>
+                <option value="1920">📱 高畫質 1920px</option>
+                <option value="1080">💻 標準 1080px</option>
+                <option value="800">🌐 網路 800px</option>
+            </select>
+        </label>
+        <div id="sourceImageNotice" class="source-quality-note"></div>
+        <label class="setting">
+            <span class="setting-label">方向鍵</span>
+            <select id="nudgeStep" class="compact-select">
+                <option value="1">每次移動 1 像素</option>
+                <option value="5" selected>每次移動 5 像素</option>
+                <option value="10">每次移動 10 像素</option>
+                <option value="50">每次移動 50 像素</option>
+            </select>
+        </label>
         <div class="snap-panel">
             <label class="snap-toggle">
                 <input type="checkbox" id="autoSnap" checked> 🧲 邊緣自動吸附
@@ -507,13 +525,15 @@
         </div>
     </div>
 
+    <!-- 放大檢視裁切結果 -->
+    <div id="resultViewer" class="result-viewer is-hidden" role="dialog" aria-modal="true" aria-label="放大檢視">
+        <img id="resultViewerImage" alt="放大的裁切結果 (點一下關閉)">
+        <button id="resultViewerClose" type="button">✕ 關閉</button>
+    </div>
+
     <!-- 供 OpenCV.js 進行背景運算的隱藏畫布 -->
     <canvas id="offscreenCanvas" class="offscreen-canvas"></canvas>
 
-    <!-- 版本號顯示 -->
-    <div class="version-badge">
-        v2.14.0
-    </div>
 </main>
     <script type="module" src="./js/app.js"></script>
 </body>

@@ -19,6 +19,16 @@ export function hideStatusPanel(panel) {
     panel.setAttribute('aria-hidden', 'true');
 }
 
+// 幾秒後自動消失的提示，不需要使用者回應
+let toastTimer = null;
+export function showToast(message) {
+    const toast = document.getElementById('appToast');
+    toast.textContent = message;
+    toast.classList.remove('is-hidden');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toast.classList.add('is-hidden'), 3500);
+}
+
 // 讓使用者從幾個明確的選項挑一個（confirm 只有「確定 / 取消」，意思容易弄錯）。
 // choices: [{ value, label }]，第一個是主要按鈕。取消或關閉時回傳 null
 let closeOpenChoice = null;

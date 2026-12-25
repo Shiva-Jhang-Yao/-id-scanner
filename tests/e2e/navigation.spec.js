@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { CARD, createPhoto, dragOnMarkup, loadPhoto, openApp, scan, watchPage } from './helpers.js';
+import { CARD, createPhoto, dragOnMarkup, loadPhoto, openApp, scan, tapPhoto, watchPage } from './helpers.js';
 
 test('返回鍵：一層一層退回，不會直接離開 App', async ({ page }) => {
     const { dialogs, errors } = watchPage(page);
@@ -23,6 +23,7 @@ test('返回鍵：一層一層退回，不會直接離開 App', async ({ page })
 test('換照片：調整過角點時先確認', async ({ page }) => {
     await openApp(page);
     await loadPhoto(page, await createPhoto(page, CARD));
+    await tapPhoto(page, CARD.quad[0], CARD);
     await page.click('#btnRight');
     page.once('dialog', dialog => dialog.dismiss());
     await page.click('#btnRetake');
