@@ -7,6 +7,8 @@ import { disposeCvResources } from './detection/opencv.js';
 import { detectDocument, snapCorner } from './detection/document-detector.js';
 import './image-filters.js';
 import { createFilterControls } from './filter-controls.js';
+import { createDraftStore } from './draft-store.js';
+import { compressImage, compressImages, createQualityPicker, getDataUrlBytes } from './export-quality.js';
 import { estimateBlurSigma } from './sharpness.js';
 import { createBackNavigation } from './navigation.js';
 import { createEmptyMarkup, getWatermarkLabel, hasMarkup, renderMarkup, rotateImage, rotateMarkup } from './markup.js';
@@ -231,7 +233,26 @@ export function initScannerApp() {
         pdfPageCount.textContent = pages.length;
         pdfBadgeToggle.setAttribute('aria-label', `多頁文件 ${pages.length} 頁`);
         updatePdfCartVisibility();
+        saveDraft();
     }
+
+    // 還沒匯出的頁面暫存在手機裡；已經匯出過的不留
+    const draft = createDraftStore();
+    const saveDraft = () => draft.save(pagesExported ? [] : state.pdfPages);
+    async function restoreDraft() {
+        const pages = await draft.load();
+        if (!pages.length) return;
+        const choice = await askChoice(`上次有 ${pages.length} 頁還沒匯出，要繼續嗎？這些頁面只暫存在這支手機；超過 24 小時，下次開啟時會自動刪除。`, [
+            { value: 'restore', label: `繼續上次的 ${pages.length} 頁` },
+            { value: 'delete', label: '刪除，重新開始' }
+        ], { canCancel: false });
+        // 沒有明確選擇刪除，就保留
+        setPages(choice === 'delete' ? state.pdfPages : [...pages, ...state.pdfPages]);
+        updateQueueBar();
+    }
+
+    // 正在累積同一份多頁文件
+    const isAddingToDocument = () => state.pdfPages.length > 0 && (!pagesExported || appendToExported);
 
     // 多頁文件匯出後又要加新的一頁：可能是同一份的下一頁，也可能是另一個人的證件。
     // 不能自己猜，否則不同人的證件會混進同一個檔案。使用者取消時回傳 false
@@ -242,8 +263,8 @@ export function initScannerApp() {
             { value: 'append', label: '接在上一份後面' }
         ]);
         if (choice === 'new') {
-            setPages([]);
             pagesExported = false;
+            setPages([]);
             if (customFileName === exportedFileName) setCustomFileName(''); // 匯出後才改的名稱是給新的這份用的
         }
         appendToExported = choice === 'append';
@@ -254,10 +275,13 @@ export function initScannerApp() {
         return ['result', 'export'].includes(currentView()) && !resultSaved;
     }
 
-    // 重新載入頁面會遺失的內容（掃描結果只存在記憶體裡）；沒有則回傳空字串
+    // 已經匯出或暫存好的頁面，重新載入也不會遺失
+    const hasUnsavedPages = () => state.pdfPages.length > 0 && !pagesExported && !draft.isSaved(state.pdfPages);
+
+    // 重新載入頁面會遺失的內容；沒有則回傳空字串
     function getUnsavedWork() {
         const items = [];
-        if (state.pdfPages.length) items.push(`已加入的 ${state.pdfPages.length} 頁文件`);
+        if (hasUnsavedPages()) items.push(`已加入的 ${state.pdfPages.length} 頁文件`);
         if (cardMode.hasUnsaved()) items.push('還沒儲存的證件正反面');
         if (hasUnsavedResult()) items.push('目前這張還沒保存的結果');
         if (queue.waiting.length) items.push(`還沒處理的 ${queue.waiting.length} 張照片`);
@@ -265,11 +289,9 @@ export function initScannerApp() {
     }
 
     // 關閉或重新整理前提醒；文字由瀏覽器決定，不能自訂。
-    // 多頁文件匯出過就不再提醒，之後又加入新的頁面才會恢復
     let unloadWarningEnabled = true;
     window.addEventListener('beforeunload', (e) => {
-        const hasUnexportedPages = state.pdfPages.length > 0 && !pagesExported;
-        if (!unloadWarningEnabled || (!hasUnexportedPages && !cardMode.hasUnsaved() && !hasUnsavedResult() && !queue.waiting.length)) return;
+        if (!unloadWarningEnabled || (!hasUnsavedPages() && !cardMode.hasUnsaved() && !hasUnsavedResult() && !queue.waiting.length)) return;
         e.preventDefault();
         e.returnValue = ''; // 舊版瀏覽器需要
     });
@@ -344,8 +366,7 @@ export function initScannerApp() {
     // 放大到剛好放得下的 2.5 倍，用手指滑動查看；at 是點到的位置（0~1），放大後仍在畫面中間
     const RESULT_ZOOM = 2.5;
     const resultViewer = document.getElementById('resultViewer');
-    function openResultViewer(at) {
-        const source = document.getElementById('resultImage');
+    function openResultViewer(source, at) {
         const image = document.getElementById('resultViewerImage');
         const { naturalWidth, naturalHeight } = source;
         image.src = source.src;
@@ -420,7 +441,7 @@ export function initScannerApp() {
         }
         resetFileNameForNextDocument();
         cleanResult = null; // 沒有遮蓋的版本不要留著
-        document.getElementById('exportImage').removeAttribute('src');
+        exportImage.removeAttribute('src');
         resultMarkup = createEmptyMarkup();
         showView('home');
     }
@@ -456,7 +477,7 @@ export function initScannerApp() {
         }
         addToPdfLabel.textContent = queue.waiting.length ? '加入多頁，接著下一張' : defaultAddLabel;
         // 正在累積多頁時，調整好就能直接加入，不用每一頁都經過匯出畫面
-        const isCollecting = queue.total > 1 || (state.pdfPages.length > 0 && (!pagesExported || appendToExported));
+        const isCollecting = queue.total > 1 || isAddingToDocument();
         quickAddBtn.classList.toggle('is-hidden', isCard || !isCollecting);
         quickAddBtn.textContent = queue.waiting.length ? '加入，接著下一張' : `加入第 ${state.pdfPages.length + 1} 頁`;
         toExportBtn.classList.toggle('is-hidden', isCard);
@@ -675,6 +696,22 @@ export function initScannerApp() {
         } catch (_) {}
         updateShareButtons();
     }));
+
+    // 檔案大小：匯出畫面直接顯示壓縮後的圖片和大小，看得出小字還清不清楚
+    const quality = createQualityPicker({ onChange: () => renderExport() });
+    const exportImage = document.getElementById('exportImage');
+    async function renderExport() {
+        if (currentView() !== 'export') return;
+        const source = getResultDataUrl(), name = quality.get();
+        if (!exportImage.src) exportImage.src = source;
+        const dataUrl = await compressImage(source, name).catch(() => source);
+        if (currentView() !== 'export' || source !== getResultDataUrl() || name !== quality.get()) return; // 又換了
+        exportImage.src = dataUrl;
+        await exportImage.decode().catch(() => {});
+        if (exportImage.src !== dataUrl) return;
+        document.getElementById('exportMeta').textContent = `${exportImage.naturalWidth} x ${exportImage.naturalHeight} 像素 · ${formatBytes(getDataUrlBytes(dataUrl))}`;
+    }
+
     function updateShareButtons() {
         canSharePdf = canShareFileType('test.pdf', 'application/pdf');
         const canShare = exportFormat === 'pdf' ? canSharePdf : canShareFileType('test.jpg', 'image/jpeg');
@@ -1343,8 +1380,10 @@ export function initScannerApp() {
             if (id !== prepareId) return true;
             state.sourceImageInfo = result.sourceImageInfo;
             state.currentFile = result.file;
-            // 上一張的濾鏡不一定適合這一張，除非使用者指定沿用；證件的正反面則要一致
-            const keepFilters = document.getElementById('chkKeepFilters').checked || cardMode.getSides().length > 0;
+            // 同一份文件的每一頁、證件的正反面用同樣的濾鏡；換一份文件就重置，除非使用者指定沿用
+            const isNextPage = isCard ? cardMode.getSides().length > 0
+                : isAddingToDocument() || queue.total - queue.waiting.length > 1;
+            const keepFilters = isNextPage || document.getElementById('chkKeepFilters').checked;
             if (!keepFilters) filterControls.reset();
             setImageSourceFromFile(state.currentFile);
             return true;
@@ -1885,7 +1924,6 @@ export function initScannerApp() {
         return {
             points: points.map(p => ({ x: p.x, y: p.y })),
             aspectRatio: getSelectedAspectRatio(),
-            outputRes: parseInt(document.getElementById('outputResolution').value, 10),
             filters: filterControls.getParams()
         };
     }
@@ -1903,7 +1941,7 @@ export function initScannerApp() {
 
     function setResultSize(bytes) {
         document.getElementById('resultSize').textContent =
-            typeof bytes === 'number' ? `· ${formatBytes(bytes, 0)}` : '';
+            typeof bytes === 'number' ? `· ${formatBytes(bytes)}` : '';
     }
 
     function setResultDimensions(width, height) {
@@ -1981,7 +2019,6 @@ export function initScannerApp() {
                     imageBitmap: bitmap,
                     points: params.points,
                     aspectRatio: params.aspectRatio,
-                    outputRes: params.outputRes,
                     filters: params.filters
                 }, [bitmap]);
                 // 轉成 data URL 讓分享 / 儲存 / 加入多頁通用
@@ -2071,15 +2108,6 @@ export function initScannerApp() {
                     finalH = Math.round(baseLong);
                     finalW = Math.round(baseLong / selectedRatio);
                 }
-            }
-
-            // --- 根據使用者選擇限制最大輸出像素 ---
-            let outRes = parseInt(document.getElementById('outputResolution').value, 10);
-            let currentMaxDim = Math.max(finalW, finalH);
-            if (outRes > 0 && currentMaxDim > outRes) {
-                let scale = outRes / currentMaxDim;
-                finalW = Math.round(finalW * scale);
-                finalH = Math.round(finalH * scale);
             }
 
             // --------------------------------------------------
@@ -2254,16 +2282,7 @@ export function initScannerApp() {
     // 6. 檔案匯出與多頁 PDF 管理
     // ==========================================
 
-    /** 將 Bytes 轉為人類可讀的 KB, MB 格式 */
-    function formatBytes(bytes, decimals = 2) {
-        if (bytes === 0) return '0 Bytes';
-        const k = 1024;
-        const dm = decimals < 0 ? 0 : decimals;
-        const sizes = ['Bytes', 'KB', 'MB', 'GB'];
-        const i = Math.floor(Math.log(bytes) / Math.log(k));
-        return parseFloat((bytes / Math.pow(k, i)).toFixed(dm)) + ' ' + sizes[i];
-    }
-
+    const formatBytes = bytes => (bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`);
 
     // ---------- 分享檔案 (Web Share API) ----------
     // 分享被拒絕 (NotAllowedError) 有兩種可能，處理方式不同：
@@ -2335,7 +2354,8 @@ export function initScannerApp() {
     }
 
     // 目前的結果做成使用者選的格式
-    async function createResultFile(dataUrl, format, fileName) {
+    async function createResultFile(source, format, fileName, qualityName) {
+        const dataUrl = await compressImage(source, qualityName);
         if (format === 'pdf') return pdfToFile(await createA4Pdf([await loadImageFromDataUrl(dataUrl)]), fileName);
         const blob = await (await fetch(dataUrl)).blob();
         return new File([blob], fileName, { type: 'image/jpeg' });
@@ -2344,8 +2364,8 @@ export function initScannerApp() {
     shareBtn.addEventListener('click', async () => {
         const dataUrl = getResultDataUrl();
         if (!dataUrl) return;
-        const format = exportFormat, fileName = getScanFileName(format);
-        const shared = await shareFile([fileName, dataUrl], () => createResultFile(dataUrl, format, fileName));
+        const format = exportFormat, fileName = getScanFileName(format), qualityName = quality.get();
+        const shared = await shareFile([fileName, qualityName, dataUrl], () => createResultFile(dataUrl, format, fileName, qualityName));
         if (shared && dataUrl === getResultDataUrl()) resultSaved = true;
     });
 
@@ -2354,7 +2374,7 @@ export function initScannerApp() {
         if (!dataUrl) return;
         const fileName = getScanFileName(exportFormat);
         try {
-            downloadBlob(await createResultFile(dataUrl, exportFormat, fileName), fileName);
+            downloadBlob(await createResultFile(dataUrl, exportFormat, fileName, quality.get()), fileName);
             if (dataUrl === getResultDataUrl()) resultSaved = true;
         } catch (err) {
             console.error('儲存失敗', err);
@@ -2368,8 +2388,8 @@ export function initScannerApp() {
         // 這時也可能已經匯出過多頁文件，所以加入前也要確認是不是同一份
         if (!dataUrl || !await chooseDocumentForNextPage()) return;
 
-        setPages([...state.pdfPages, dataUrl]);
         pagesExported = false;
+        setPages([...state.pdfPages, dataUrl]);
         showToast(`已加入第 ${state.pdfPages.length} 頁`);
         resultSaved = true;
         // 觸發右上角 badge 飛入動畫
@@ -2413,7 +2433,7 @@ export function initScannerApp() {
         return true;
     }));
     cardShareBtn.addEventListener('click', () => exportCard((createFile, fileName, sides) =>
-        shareFile([fileName, ...sides.map(side => side.dataUrl)], createFile)));
+        shareFile([fileName, quality.get(), ...sides.map(side => side.dataUrl)], createFile)));
 
     // 處理清空多頁文件邏輯
     [btnClearPdfCart, document.getElementById('btnPreviewClear')].forEach(btn => btn.addEventListener('click', () => {
@@ -2439,6 +2459,7 @@ export function initScannerApp() {
             // 處理途中又加入新的頁面時，新的那幾頁還沒匯出
             if (done && pages.length === state.pdfPages.length) {
                 pagesExported = true;
+                saveDraft(); // 刪除暫存
                 exportedFileName = customFileName;
                 appendToExported = false;
             }
@@ -2451,7 +2472,8 @@ export function initScannerApp() {
         }
     }
 
-    const loadPages = pages => Promise.all(pages.map(loadImageFromDataUrl));
+    // 依選好的檔案大小縮小，再交給 PDF
+    const loadPages = async pages => Promise.all((await compressImages(pages, quality.get())).map(loadImageFromDataUrl));
 
     // 每頁一張 A4
     const createPagesPdf = async pages => createA4Pdf(await loadPages(pages));
@@ -2483,7 +2505,7 @@ export function initScannerApp() {
         })));
         shareButton.addEventListener('click', () => runPagesTask([shareButton], (pages) => {
             const fileName = getFileName();
-            return shareFile([fileName, ...pages], async () => {
+            return shareFile([fileName, quality.get(), ...pages], async () => {
                 const pdf = await createPdf(pages);
                 return pdf && pdfToFile(pdf, fileName);
             });
@@ -2503,6 +2525,7 @@ export function initScannerApp() {
         btn.addEventListener('click', () => {
             const [page] = state.pdfPages.splice(from, 1);
             state.pdfPages.splice(to, 0, page);
+            saveDraft();
             renderPdfPreview();
         });
         return btn;
@@ -2593,6 +2616,7 @@ export function initScannerApp() {
                         // 從陣列中抽出被拖曳的項目，並插入到新的索引位置
                         const draggedPage = state.pdfPages.splice(state.draggedPdfIndex, 1)[0];
                         state.pdfPages.splice(index, 0, draggedPage);
+                        saveDraft();
                     }
                 });
 
@@ -2614,9 +2638,10 @@ export function initScannerApp() {
 
     // 匯出畫面
     toExportBtn.addEventListener('click', () => {
-        document.getElementById('exportImage').src = getResultDataUrl();
-        document.getElementById('exportMeta').textContent = document.getElementById('resultMeta').textContent.replace(/\s+/g, ' ').trim();
+        exportImage.src = getResultDataUrl();
+        document.getElementById('exportMeta').textContent = '\u00a0'; // 先佔好位置，圖片才不會跳動
         showView('export');
+        renderExport();
     });
     document.getElementById('backToAdjustBtn').addEventListener('click', () => showView('result'));
 
@@ -2632,7 +2657,7 @@ export function initScannerApp() {
     for (const id of ['resultImage', 'exportImage']) {
         document.getElementById(id).addEventListener('click', ({ currentTarget, clientX, clientY }) => {
             const rect = currentTarget.getBoundingClientRect();
-            openResultViewer({ x: (clientX - rect.left) / rect.width, y: (clientY - rect.top) / rect.height });
+            openResultViewer(currentTarget, { x: (clientX - rect.left) / rect.width, y: (clientY - rect.top) / rect.height });
         });
     }
     document.getElementById('resultViewerImage').addEventListener('click', closeResultViewer);
@@ -2649,6 +2674,8 @@ export function initScannerApp() {
             finishPhoto();
         });
     }
+
+    restoreDraft();
 
     return {
         onOpenCvReady,

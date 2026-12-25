@@ -65,13 +65,19 @@ export function fitImageToA4(img, {
     };
 }
 
+// 橫的文件用橫式 A4，才不會縮在上半張。證件和名片維持直式，和一般影本一樣
+export function getPageOrientation({ width, height }) {
+    return width / height > 1.15 && !isCardShaped({ width, height }, 0.05) ? 'l' : 'p';
+}
+
 // 每張影像各佔一頁 A4，回傳 jsPDF 文件
 export async function createA4Pdf(images) {
     const jsPDF = await getJsPdfConstructor();
-    const pdf = new jsPDF({ orientation: 'p', unit: 'mm', format: 'a4' });
+    const pdf = new jsPDF({ orientation: getPageOrientation(images[0]), unit: 'mm', format: 'a4' });
     images.forEach((img, i) => {
-        if (i > 0) pdf.addPage(); // 第一頁不需要 addPage
-        const box = fitImageToA4(img);
+        const orientation = getPageOrientation(img);
+        if (i > 0) pdf.addPage('a4', orientation); // 第一頁不需要 addPage
+        const box = fitImageToA4(img, orientation === 'l' ? { pageWidth: A4.height, pageHeight: A4.width } : undefined);
         pdf.addImage(img, 'JPEG', box.x, box.y, box.width, box.height);
     });
     return pdf;

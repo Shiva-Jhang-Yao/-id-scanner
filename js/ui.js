@@ -30,9 +30,9 @@ export function showToast(message) {
 }
 
 // 讓使用者從幾個明確的選項挑一個（confirm 只有「確定 / 取消」，意思容易弄錯）。
-// choices: [{ value, label }]，第一個是主要按鈕。取消或關閉時回傳 null
+// choices: [{ value, label }]，第一個是主要按鈕。取消或關閉時回傳 null；canCancel 為 false 時不顯示取消按鈕
 let closeOpenChoice = null;
-export function askChoice(message, choices) {
+export function askChoice(message, choices, { canCancel = true } = {}) {
     const dialog = document.getElementById('choiceDialog');
     if (!dialog.showModal) { // 舊瀏覽器
         return Promise.resolve(window.confirm(`${message}\n\n確定：${choices[0].label}\n取消：${choices[1].label}`)
@@ -49,7 +49,7 @@ export function askChoice(message, choices) {
         const cancel = () => finish(null);
         closeOpenChoice = cancel;
         document.getElementById('choiceMessage').textContent = message;
-        document.getElementById('choiceButtons').replaceChildren(...[...choices, { value: null, label: '取消' }].map(({ value, label }, i) => {
+        document.getElementById('choiceButtons').replaceChildren(...[...choices, ...(canCancel ? [{ value: null, label: '取消' }] : [])].map(({ value, label }, i) => {
             const button = document.createElement('button');
             button.type = 'button';
             button.textContent = label;
