@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { applyMarkup, CARD, crop, download, dragOnMarkup, openApp, readRegion, resultSrc, saveAs, scan, toExport, watchPage } from './helpers.js';
+import { addPage, applyMarkup, CARD, crop, download, dragOnMarkup, openApp, readRegion, resultSrc, saveAs, scan, toExport, watchPage } from './helpers.js';
 
 const useFilter = (page, name) => page.click(`[data-filter="${name}"]`);
 async function changeResult(page, action) {
@@ -158,4 +158,25 @@ test('匯出畫面：顯示調整後的圖片，返回後可以繼續改', async
     await page.goBack();
     await expect(page.locator('#resultCard')).toBeVisible();
     expect(errors).toEqual([]);
+});
+
+test('濾鏡：同一份多頁文件自動沿用，換一份就重置', async ({ page }) => {
+    watchPage(page);
+    await openApp(page);
+    await scan(page);
+    await changeResult(page, () => useFilter(page, 'grayscale'));
+    await addPage(page);
+    await scan(page);
+    await expect(activeFilter(page)).toHaveText('黑白');
+    await page.click('#quickAddBtn');
+    await page.click('#pdfBadgeToggle');
+    await download(page, () => page.click('#btnPreviewExportPdf'));
+    await expect(page.locator('#btnPreviewExportPdf')).toBeEnabled();
+    await page.click('#btnClosePreview');
+    await scan(page); // 已經匯出，視為新的一份
+    await expect(activeFilter(page)).toHaveText('原色');
+    await toExport(page);
+    await page.click('#btnNextScan');
+    await scan(page);
+    await expect(activeFilter(page)).toHaveText('原色');
 });

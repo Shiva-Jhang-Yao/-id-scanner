@@ -1,5 +1,5 @@
 const CACHE_PREFIX = 'id-scanner-';
-const CACHE_NAME = `${CACHE_PREFIX}v2.17.0`; // 更新版本號以觸發 PWA 強制更新
+const CACHE_NAME = `${CACHE_PREFIX}v2.18.0`; // 更新版本號以觸發 PWA 強制更新
 
 // App 自己的檔案：檔名不變、內容會變，安裝時必須略過 HTTP 快取，否則新版快取可能裝進舊檔
 const appFiles = [
@@ -21,6 +21,8 @@ const appFiles = [
     './js/pdf-export.js',
     './js/text-finder.js',
     './js/filter-controls.js',
+    './js/draft-store.js',
+    './js/export-quality.js',
     './js/sharpness.js',
     './js/detection/opencv.js',
     './js/detection/document-detector.js',

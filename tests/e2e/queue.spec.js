@@ -42,6 +42,8 @@ test('相簿多選：一張接一張處理，全部完成後顯示多頁預覽',
     await expect(page.locator('#btnSkipPhoto')).toBeHidden();
     await expect(page.locator('#resultTitle')).toHaveText('調整 · 第 1／3 張');
     await expect(page.locator('#quickAddBtn')).toHaveText('加入，接著下一張');
+    await page.click('[data-filter="grayscale"]');
+    await expect(page.locator('#resultCard')).not.toHaveClass(/is-busy/);
     await page.click('#quickAddBtn');
 
     await waitForPhoto(page, '第 2／3 張');
@@ -50,6 +52,7 @@ test('相簿多選：一張接一張處理，全部完成後顯示多頁預覽',
     await crop(page);
     expect(await resultRatio(page)).toBeCloseTo(ratio('c'), 1);
     await expect(page.locator('#quickAddBtn')).toHaveText('加入第 2 頁');
+    await expect(page.locator('#filterPresets [aria-pressed="true"]')).toHaveText('黑白'); // 沿用第 1 張的濾鏡
     await page.click('#quickAddBtn');
 
     await expect(page.locator('#pdfPreviewModal')).toBeVisible();

@@ -13,7 +13,6 @@
  *     imageBitmap: ImageBitmap (transferable),
  *     points: [{x,y}, {x,y}, {x,y}, {x,y}],
  *     aspectRatio: number,   // 0 = 自由比例
- *     outputRes: number,     // 0 = 不限
  *     filters: {
  *       whiteBalance, shadow, denoise (0~1), brightness (0~2, 1 = 不變),
  *       contrast (0~3), saturate (0~3), sharp (0~2), grayscale, binarize, cleanEdges (圓角補白、去除邊緣細線)
@@ -81,7 +80,7 @@ function safeDelete(mat) {
 // -------- 影像 pipeline --------
 async function processImage(payload) {
     await cvReadyPromise;
-    const { imageBitmap, points, aspectRatio, outputRes, filters } = payload;
+    const { imageBitmap, points, aspectRatio, filters } = payload;
     const width = imageBitmap.width;
     const height = imageBitmap.height;
 
@@ -146,12 +145,6 @@ async function processImage(payload) {
                 finalH = Math.round(baseLong);
                 finalW = Math.round(baseLong / aspectRatio);
             }
-        }
-        const currentMaxDim = Math.max(finalW, finalH);
-        if (outputRes > 0 && currentMaxDim > outputRes) {
-            const scale = outputRes / currentMaxDim;
-            finalW = Math.round(finalW * scale);
-            finalH = Math.round(finalH * scale);
         }
 
         // -------- Step 2: warp --------

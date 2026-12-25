@@ -952,7 +952,6 @@ body.export-active .snap-toast { bottom: calc(240px + env(safe-area-inset-bottom
     line-height: 1.4;
 }
 .modal-clear {
-    grid-column: 1 / -1;
     width: 100%;
     min-height: 44px;
     margin: 0;
@@ -1265,7 +1264,8 @@ main > .card {
     gap: 8px;
 }
 main > .card.is-hidden { display: none; }
-main > .card > .algo-group { flex: none; }
+main > .card > .algo-group,
+#cardExport > .algo-group { flex: none; }
 /* 打開面板時只留照片，縮到面板上方，調整時看得到整張 */
 :root { --vh: 1vh; --sheet-height: calc(66 * var(--vh)); }
 @supports (height: 1dvh) {
