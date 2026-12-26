@@ -1018,12 +1018,22 @@ body.preview-open #appToast { bottom: calc(16px + env(safe-area-inset-bottom)); 
 .choice-dialog p {
     margin: 0 0 14px;
     line-height: 1.6;
+    white-space: pre-line;
 }
 .choice-buttons {
     display: grid;
     gap: 8px;
 }
-.choice-buttons button { min-height: 48px; }
+.choice-buttons button {
+    min-height: 48px;
+    margin: 0;
+}
+/* 會丟掉東西的選項 */
+.choice-buttons .button-danger {
+    background: transparent;
+    color: var(--color-accent-text);
+    border: 1px solid currentColor;
+}
 .pdf-page-image {
     display: block;
     width: 100%;

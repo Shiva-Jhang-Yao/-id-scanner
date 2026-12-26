@@ -1,6 +1,9 @@
 import { test, expect } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
-import { addPage, applyMarkup, CARD, createPhoto, crop, DATE, download, dragOnMarkup, EMPTY_DRAFT, expectDraft, findLayoutProblems, openApp, readRegion, resultSrc, scan, waitForEngine, watchPage } from './helpers.js';
+import {
+    addPage, answerDialog, applyMarkup, CARD, createPhoto, crop, DATE, download, dragOnMarkup, EMPTY_DRAFT,
+    expectDraft, findLayoutProblems, openApp, readRegion, resultSrc, scan, waitForEngine, watchPage
+} from './helpers.js';
 
 const BACK = { ...CARD, paper: '#c8d8f0', text: 'BACK' };
 const upload = async (page, photo) => ({ name: 'photo.jpg', mimeType: 'image/jpeg', buffer: photo ? await createPhoto(page, photo) : Buffer.from('不是圖片') });
@@ -54,7 +57,7 @@ test('證件正反面：拍正面、接著直接拍反面，存成一張 A4', as
 
     // 換一個人的證件：不會沿用頁面和檔名
     await page.click('#cardRestartBtn');
-    expect(dialogs.join()).toContain('還沒儲存'); // 對調後還沒匯出
+    await answerDialog(page, '還沒儲存', '放棄，再掃一組'); // 對調後還沒匯出
     await expect(page.locator('.card-side.is-filled')).toHaveCount(0);
     await page.click('#cardExitBtn');
     await expect(page.locator('#uploadCard')).toBeVisible();
@@ -83,11 +86,11 @@ test('證件正反面：相簿一次選兩張，多選的不使用', async ({ pa
 });
 
 test('證件正反面：第一張讀不到時停下來，不會把反面當成正面', async ({ page }) => {
-    const { dialogs } = watchPage(page);
+    watchPage(page);
     await openApp(page);
     await page.click('#btnCardMode');
     await page.setInputFiles('#galleryInput', [await upload(page, null), await upload(page, BACK)]);
-    await expect.poll(() => dialogs.join()).toContain('正面無法讀取');
+    await answerDialog(page, '正面無法讀取', '知道了');
     await page.waitForTimeout(500);
     await expect(page.locator('#cardModeCard')).toBeVisible();
     await expect(page.locator('#cardCameraBtn')).toBeEnabled();
@@ -157,10 +160,13 @@ test('證件正反面：返回鍵一層一層退，不影響原本的多頁文�
     await page.goBack();
     await expect(page.locator('#cardModeCard')).toBeVisible();
     await expect(page.locator('.card-side.is-filled')).toHaveCount(1); // 正面還在
-    expect(dialogs).toEqual([]);
     await page.goBack();
+    await answerDialog(page, '還沒儲存', '留在這裡');
+    await expect(page.locator('.card-side.is-filled')).toHaveCount(1);
+    await page.goBack();
+    await answerDialog(page, '還沒儲存', '放棄並離開');
     await expect(page.locator('#uploadCard')).toBeVisible();
-    expect(dialogs.join()).toContain('還沒儲存');
+    expect(dialogs).toEqual([]);
 
     await expect(page.locator('#pdfPageCount')).toHaveText('1');
     await page.click('#pdfBadgeToggle');
@@ -233,9 +239,11 @@ test('證件暫存：離開、再掃一組或選擇刪除後，手機裡不會�
     await scanFront();
     await page.click('#cardFrontOnlyBtn');
     await page.click('#cardRestartBtn');
+    await answerDialog(page, '還沒儲存', '放棄，再掃一組');
     await expectDraft(page, EMPTY_DRAFT, CARD_DRAFT);
     await scanFront();
     await page.click('#cardExitBtn');
+    await answerDialog(page, '還沒儲存', '放棄並離開');
     await expectDraft(page, EMPTY_DRAFT, CARD_DRAFT);
     await page.click('#btnCardMode');
     await scanFront();

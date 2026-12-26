@@ -8,7 +8,7 @@ export const DATE = (() => {
     return `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
 })();
 
-// 記錄跳出的訊息並一律按「確定」；頁面有未處理的錯誤時讓測試失敗
+// 記錄瀏覽器內建的視窗（App 都用自己的視窗，所以不應該出現）；頁面有未處理的錯誤時讓測試失敗
 export function watchPage(page) {
     const dialogs = [], errors = [];
     page.on('dialog', async (dialog) => {
@@ -17,6 +17,13 @@ export function watchPage(page) {
     });
     page.on('pageerror', error => errors.push(String(error)));
     return { dialogs, errors };
+}
+
+// 回答 App 的視窗：確認內容後按下按鈕，視窗要關掉
+export async function answerDialog(page, message, button) {
+    const dialog = page.locator('#choiceDialog');
+    await expect(dialog.locator('#choiceMessage')).toContainText(message);
+    await dialog.getByRole('button', { name: button, exact: true }).click();
 }
 
 export async function openApp(page, url = '/') {

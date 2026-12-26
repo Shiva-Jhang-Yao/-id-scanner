@@ -2,7 +2,8 @@
 //
 // 做法：瀏覽紀錄的層數永遠跟畫面的層數一致（首頁 0、編輯 1、結果 2，再加上打開的面板）。
 // - getDepth()：目前畫面的層數
-// - goBack()：退回一層；使用者選擇留下時回傳 false
+// - goBack()：退回一層；不能退（例如要先問使用者）時回傳 false。
+//   使用者之後同意離開，畫面改變時再呼叫 sync()
 // 畫面改變後呼叫回傳的 sync()。
 export function createBackNavigation({ getDepth, goBack }) {
     const historyDepth = () => window.history.state?.scannerDepth || 0;
@@ -46,7 +47,7 @@ export function createBackNavigation({ getDepth, goBack }) {
         }
         const current = historyDepth();
         while (getDepth() > current && goBack()) { /* 一層一層退 */ }
-        // 使用者選擇留下：回到剛才那一筆紀錄。不能重新 pushState，
+        // 還留在原本的畫面：回到剛才那一筆紀錄。不能重新 pushState，
         // 否則瀏覽器會因為沒有使用者操作而在下次返回時略過它
         if (getDepth() > current) traverse(getDepth() - current);
         else syncNow();

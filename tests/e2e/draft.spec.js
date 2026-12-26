@@ -1,5 +1,8 @@
 import { test, expect } from '@playwright/test';
-import { addPage, CARD, download, EMPTY_DRAFT as EMPTY, expectDraft, openApp, scan, waitForEngine, watchPage } from './helpers.js';
+import {
+    addPage, answerDialog, CARD, download, EMPTY_DRAFT as EMPTY, expectDraft, openApp, scan, waitForEngine,
+    watchPage
+} from './helpers.js';
 
 const choose = (page, name) => page.locator('#choiceDialog').getByRole('button', { name }).click();
 
@@ -76,6 +79,7 @@ test('暫存：選擇刪除或清空後，手機裡不會留下圖片', async ({
     await scanPages(page, 1);
     await page.click('#pdfBadgeToggle');
     await page.click('#btnPreviewClear');
+    await answerDialog(page, '要清空已掃描的 1 頁嗎', '清空全部');
     await expectDraft(page, EMPTY);
 });
 

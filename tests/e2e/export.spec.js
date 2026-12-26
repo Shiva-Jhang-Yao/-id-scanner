@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { readFile, stat } from 'node:fs/promises';
-import { addPage, DATE, download, openApp, saveAs, scan, toExport, watchPage } from './helpers.js';
+import { addPage, answerDialog, DATE, download, openApp, saveAs, scan, toExport, watchPage } from './helpers.js';
 
 const countPages = async file => (await readFile(await file.path(), 'latin1')).match(/\/Type \/Page\b(?!s)/g)?.length;
 
@@ -25,6 +25,7 @@ test('檔名：掃描反面時沿用，換一份文件時清空', async ({ page 
     await toExport(page);
     await page.fill('#resultFileName', '駕照');
     await page.click('#btnNextScan');
+    await answerDialog(page, '還沒儲存、分享或加入多頁', '放棄這張');
     await scan(page);
     await toExport(page);
     await expect(page.locator('#resultFileName')).toHaveValue('');
@@ -50,6 +51,19 @@ test('多頁與證件拼版：頁數正確', async ({ page }) => {
     const sheet = await download(page, () => page.click('#btnPreviewCardSheet'));
     expect(sheet.suggestedFilename()).toBe(`證件影本_${DATE}.pdf`);
     expect(await countPages(sheet)).toBe(1); // 正反面在同一張
+
+    // 單數頁時先提醒
+    await page.click('#btnClosePreview');
+    await scan(page);
+    await page.click('#toExportBtn');
+    await page.click('#addToPdfBtn');
+    await page.locator('#choiceDialog').getByRole('button', { name: '接在上一份後面' }).click();
+    await page.click('#pdfBadgeToggle');
+    await page.click('#btnPreviewCardSheet');
+    await answerDialog(page, '共 3 頁，最後一張 A4 會只有一面', '取消');
+    await expect(page.locator('#btnPreviewCardSheet')).toHaveText('🪪 證件拼版 A4');
+    await page.click('#btnPreviewCardSheet');
+    expect(await countPages(await download(page, () => answerDialog(page, '共 3 頁', '繼續拼版')))).toBe(2);
     expect(dialogs).toEqual([]);
 });
 
@@ -109,12 +123,15 @@ test.describe('匯出後再掃新的一份', () => {
 });
 
 test('多頁預覽：可以清空全部頁面', async ({ page }) => {
-    const { dialogs } = watchPage(page);
+    watchPage(page);
     await scan(page);
     await addPage(page, '身分證');
     await page.click('#pdfBadgeToggle');
     await page.click('#btnPreviewClear');
-    expect(dialogs.join()).toContain('清空');
+    await answerDialog(page, '要清空已掃描的 1 頁嗎', '保留');
+    await expect(page.locator('#pdfPageCount')).toHaveText('1');
+    await page.click('#btnPreviewClear');
+    await answerDialog(page, '要清空已掃描的 1 頁嗎', '清空全部');
     await expect(page.locator('#pdfPreviewModal')).toBeHidden();
     await expect(page.locator('#pdfCart')).toBeHidden();
     await expect(page.locator('#pagesFileName')).toHaveValue('');

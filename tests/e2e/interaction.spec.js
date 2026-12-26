@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import {
-    addPage, CARD, createPhoto, crop, DATE, download, EMPTY_DRAFT, expectDraft, findLayoutProblems, openApp, scan, toExport,
-    waitForEngine, watchPage
+    addPage, answerDialog, CARD, createPhoto, crop, DATE, download, EMPTY_DRAFT, expectDraft, findLayoutProblems,
+    openApp, scan, toExport, waitForEngine, watchPage
 } from './helpers.js';
 
 const toast = page => page.locator('#appToast');
@@ -138,6 +138,7 @@ test('刪除最後一頁：檔名也能復原；清空或換畫面後不能再�
     await page.click('.pdf-delete-btn >> nth=0');
     await expect(undo(page)).toBeVisible();
     await page.click('#btnPreviewClear', { force: true, position: { x: 4, y: 4 } });
+    await answerDialog(page, '不能復原', '清空全部');
     await expect(page.locator('#pdfPreviewModal')).toBeHidden();
     await expect(undo(page)).toBeHidden();
     await expectDraft(page, EMPTY_DRAFT);

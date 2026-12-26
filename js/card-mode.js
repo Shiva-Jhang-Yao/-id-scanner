@@ -1,4 +1,5 @@
 import { isCardShaped } from './pdf-export.js';
+import { runAfterConfirm } from './ui.js';
 
 // 證件正反面模式：引導使用者先掃正面、再掃反面，最後排在同一張 A4。
 // 兩面分開存放，不會和「多頁文件」混在一起。
@@ -99,18 +100,18 @@ export function createCardMode({ pickPhoto, onStart, onExit, onChange }) {
         onStart(); // 暫存裡已經有同樣的內容，不用再存一次
     }
 
-    const confirmDiscard = () => !hasUnsaved() || window.confirm('掃好的證件還沒儲存或分享，離開就沒了。要繼續嗎？');
+    const getDiscardConfirmation = confirm => (hasUnsaved()
+        ? { message: '掃好的證件還沒儲存或分享，離開就沒了。', confirm, cancel: '留在這裡' } : null);
 
-    // 使用者選擇留下時回傳 false
-    function requestExit() {
-        if (!confirmDiscard()) return false;
+    function exit() {
         reset();
         active = false;
         notifyChange();
         render();
         onExit();
-        return true;
     }
+    // 要先問使用者時回傳 false
+    const requestExit = () => runAfterConfirm(getDiscardConfirmation('放棄並離開'), exit);
 
     byId('btnCardMode').addEventListener('click', start);
     byId('cardExitBtn').addEventListener('click', requestExit);
@@ -129,7 +130,7 @@ export function createCardMode({ pickPhoto, onStart, onExit, onChange }) {
         render();
     });
     byId('cardRestartBtn').addEventListener('click', () => {
-        if (confirmDiscard()) start();
+        runAfterConfirm(getDiscardConfirmation('放棄，再掃一組'), start);
     });
 
     return {

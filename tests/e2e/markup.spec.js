@@ -1,6 +1,9 @@
 import { test, expect } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
-import { addPage, applyMarkup, crop, download, dragOnMarkup, openApp, readRegion, resultSrc, saveAs, scan, watchPage } from './helpers.js';
+import {
+    addPage, answerDialog, applyMarkup, crop, download, dragOnMarkup, openApp, readRegion, resultSrc, saveAs, scan,
+    watchPage
+} from './helpers.js';
 
 const BOX = [[0.3, 0.3], [0.7, 0.7]];
 const INSIDE_BOX = [0.32, 0.33, 0.68, 0.67];
@@ -68,13 +71,16 @@ test('遮蓋：重新裁切後會提醒已經清除', async ({ page }) => {
 });
 
 test('遮蓋：取消前先確認，而且不影響結果', async ({ page }) => {
-    const { dialogs } = watchPage(page);
+    watchPage(page);
     const original = await resultSrc(page);
     await page.click('#redactBtn');
     await dragOnMarkup(page, ...BOX);
     await page.click('#markupCancel');
+    await answerDialog(page, '還沒套用', '繼續編輯');
+    await expect(page.locator('#markupPanel')).toBeVisible();
+    await page.click('#markupCancel');
+    await answerDialog(page, '還沒套用', '放棄修改');
     await expect(page.locator('#markupPanel')).toBeHidden();
-    expect(dialogs.join()).toContain('放棄');
     expect(await resultSrc(page) === original).toBe(true);
 });
 
