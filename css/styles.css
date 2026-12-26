@@ -399,6 +399,12 @@ button, label, select, input { touch-action: manipulation; }
 }
 .snap-toast.is-hidden { display: none; }
 body:not(.home-active) .update-toast { display: none; }
+#appToast { z-index: 2050; } /* 蓋在多頁預覽上面 */
+#appToast .snap-toast-text { overflow-wrap: anywhere; }
+#appToast .snap-toast-action {
+    min-height: 44px;
+    min-width: 64px;
+}
 /* 編輯頁：放在照片下緣，不蓋住方向鍵和按鈕 */
 body.editor-active .snap-toast { bottom: 134px; }
 #snapToast .snap-toast-action {
@@ -736,8 +742,7 @@ body.canvas-pointer-active #detectionAlgo {
     inset: auto 0 0;
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 12px;
+    gap: 8px;
     padding: 10px calc(12px + env(safe-area-inset-right)) calc(10px + env(safe-area-inset-bottom)) calc(12px + env(safe-area-inset-left));
     background: rgba(0, 0, 0, 0.75);
     color: #fff;
@@ -749,6 +754,26 @@ body.canvas-pointer-active #detectionAlgo {
     min-height: 48px;
     margin: 0;
     padding: 8px 20px;
+}
+.viewer-bar .viewer-nav {
+    flex: none;
+    width: 44px;
+    padding: 0;
+    background: transparent;
+    border: 1px solid rgba(255, 255, 255, 0.6);
+    color: #fff;
+}
+.viewer-bar .viewer-nav:disabled { opacity: 0.35; }
+#pageViewerText { white-space: nowrap; }
+#editPageBtn,
+#pageViewerNote { margin-left: auto; }
+.viewer-bar #editPageBtn {
+    padding: 8px 14px;
+    white-space: nowrap;
+}
+#pageViewerNote {
+    font-size: 0.8rem;
+    line-height: 1.4;
 }
 .result-picture {
     position: relative;
@@ -811,6 +836,7 @@ body.controls-visible #resultCard.is-busy #resultImage { opacity: 1; } /* 拉滑
 /* 訊息顯示在圖片上，不要蓋住下方的按鈕 */
 body.result-active .snap-toast,
 body.export-active .snap-toast { bottom: calc(240px + env(safe-area-inset-bottom)); }
+body.preview-open #appToast { bottom: calc(16px + env(safe-area-inset-bottom)); }
 .queue-bar {
     display: flex;
     align-items: center;
