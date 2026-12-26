@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import {
-    addPage, answerDialog, applyMarkup, CARD, crop, download, dragOnMarkup, expectDraft, findLayoutProblems,
+    addPage, answerDialog, applyMarkup, CARD, createPhoto, crop, download, dragOnMarkup, expectDraft, findLayoutProblems,
     openApp, photoToScreen, readRegion, resultSrc, scan, toExport, waitForEngine, watchPage
 } from './helpers.js';
 
@@ -22,6 +22,119 @@ async function editPage(page, number) {
     await expect(page.locator('#resultCard')).toBeVisible();
     await expect(page.locator('#resultTitle')).toHaveText(`調整 · 第 ${number} 頁`);
 }
+
+// 在放大檢視按「重拍」，選好照片後等分析完成
+async function retake(page, photo, message, source = '📸 拍照') {
+    const buffer = await createPhoto(page, photo);
+    await page.click('#retakePageBtn');
+    await expect(page.locator('#choiceMessage')).toContainText(message);
+    const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.getByRole('button', { name: source }).click()]);
+    expect(chooser.isMultiple()).toBe(false);
+    await page.evaluate(() => { document.getElementById('imageAnalysisTitle').textContent = ''; });
+    await chooser.setFiles({ name: 'photo.jpg', mimeType: 'image/jpeg', buffer });
+    await expect(page.locator('#imageAnalysisTitle')).toHaveText('分析完成', { timeout: 40_000 });
+}
+
+test('重拍：更新後只換那一頁，位置和濾鏡不變；取消時維持原樣', async ({ page }) => {
+    const { dialogs, errors } = watchPage(page);
+    await openApp(page);
+    await scan(page);
+    await pickFilter(page, 'binarize');
+    await page.click('#redactBtn');
+    await dragOnMarkup(page, [0.2, 0.2], [0.6, 0.4]);
+    await applyMarkup(page);
+    await addPage(page);
+    await scan(page, NOTE);
+    await pickFilter(page, 'grayscale');
+    await page.click('#quickAddBtn');
+    await page.click('#pdfBadgeToggle');
+    const before = await getPages(page);
+
+    // 不想重拍了：關掉視窗、裁切時取消、調整後放棄，頁面都不變
+    await thumb(page, 1).click();
+    await page.click('#retakePageBtn');
+    await answerDialog(page, '重拍第 1 頁', '取消');
+    await expect(page.locator('#resultViewer')).toBeVisible();
+    await retake(page, NOTE, '原本的遮蓋和浮水印要重新加上');
+    await expect(page.locator('#queueText')).toContainText('第 1 頁');
+    await expect(page.locator('#btnSkipPhoto')).toBeHidden();
+    await page.click('#btnRetake');
+    await expect(page.locator('#pdfPreviewModal')).toBeVisible();
+    expect(JSON.stringify(await getPages(page)) === JSON.stringify(before)).toBe(true);
+
+    await thumb(page, 1).click();
+    await retake(page, NOTE, '重拍第 1 頁', '🖼️ 從相簿選');
+    await crop(page);
+    await expect(filter(page)).toHaveText('文件');
+    await expect(page.locator('#resultMarkupInfo')).toContainText('遮蓋和浮水印已經清除');
+    await page.goBack();
+    await answerDialog(page, '還沒更新', '繼續編輯');
+    await page.click('#quickAddBtn');
+    await expect(page.locator('#pdfPreviewModal')).toBeVisible();
+    const after = await getPages(page);
+    expect(after.length).toBe(2);
+    expect(after[0] !== before[0]).toBe(true);
+    expect(after[1] === before[1]).toBe(true);
+    await expectDraft(page, { entries: 3, pages: 2 });
+
+    // 之後掃描的下一頁還是沿用最後一頁的濾鏡，而且是新的一頁
+    await page.click('#btnClosePreview');
+    await scan(page);
+    await expect(filter(page)).toHaveText('黑白');
+    await expect(page.locator('#quickAddBtn')).toHaveText('加入第 3 頁');
+    expect(dialogs).toEqual([]);
+    expect(errors).toEqual([]);
+});
+
+test('重拍：照片讀不到時回到預覽，原本的頁面還在', async ({ page }) => {
+    watchPage(page);
+    await openApp(page);
+    await scan(page);
+    await addPage(page);
+    await page.click('#pdfBadgeToggle');
+    const before = await getPages(page);
+    await thumb(page, 1).click();
+    await page.click('#retakePageBtn');
+    const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.getByRole('button', { name: '從相簿選' }).click()]);
+    await chooser.setFiles({ name: 'broken.jpg', mimeType: 'image/jpeg', buffer: Buffer.from('不是圖片') });
+    await answerDialog(page, '無法讀取', '知道了');
+    await expect(page.locator('#pdfPreviewModal')).toBeVisible();
+    expect(JSON.stringify(await getPages(page)) === JSON.stringify(before)).toBe(true);
+});
+
+test('在多頁預覽加頁：匯出過也接在同一份後面，做完回到預覽', async ({ page }) => {
+    const { dialogs, errors } = watchPage(page);
+    await openApp(page);
+    await scan(page);
+    await addPage(page, '租約');
+    await page.click('#pdfBadgeToggle');
+    await download(page, () => page.click('#btnPreviewExportPdf'));
+    const buffer = await createPhoto(page, NOTE);
+
+    // 選到一半取消：下次從首頁掃描時還是要問是不是同一份
+    await page.click('#addPageBtn');
+    await Promise.all([page.waitForEvent('filechooser'), page.getByRole('button', { name: '從相簿選' }).click()]);
+    await page.click('#btnClosePreview');
+    await page.click('#btnGallery');
+    await answerDialog(page, '接下來這張是？', '取消');
+
+    await page.click('#pdfBadgeToggle');
+    await page.click('#addPageBtn');
+    const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.getByRole('button', { name: '從相簿選' }).click()]);
+    expect(chooser.isMultiple()).toBe(true);
+    await page.evaluate(() => { document.getElementById('imageAnalysisTitle').textContent = ''; });
+    await chooser.setFiles({ name: 'photo.jpg', mimeType: 'image/jpeg', buffer });
+    await expect(page.locator('#imageAnalysisTitle')).toHaveText('分析完成', { timeout: 40_000 });
+    await crop(page);
+    await expect(page.locator('#quickAddBtn')).toHaveText('加入第 2 頁');
+    await page.click('#quickAddBtn');
+    await expect(page.locator('#choiceDialog')).toBeHidden();
+    await expect(page.locator('#pdfPreviewModal')).toBeVisible();
+    expect((await getPages(page)).length).toBe(2);
+    await expect(page.locator('#pagesFileName')).toHaveValue('租約');
+    expect(dialogs).toEqual([]);
+    expect(errors).toEqual([]);
+});
 
 test('多頁預覽：點縮圖先看整頁，再點一下放大，返回鍵一層一層關', async ({ page }) => {
     const { errors } = watchPage(page);
@@ -180,8 +293,12 @@ test('重新調整：另一張還沒保存時先確認；重新打開後的頁�
     await waitForEngine(page);
     await page.click('#pdfBadgeToggle');
     await thumb(page, 1).click();
-    await expect(page.locator('#pageViewerNote')).toContainText('沒有原本的照片');
-    await expect(page.locator('#editPageBtn')).toBeHidden();
+    await expect(page.locator('#editPageBtn')).toBeHidden(); // 沒有原本的照片
+    await retake(page, CARD, '如果原本有遮蓋或浮水印');
+    await crop(page);
+    await page.click('#quickAddBtn');
+    await thumb(page, 1).click();
+    await expect(page.locator('#editPageBtn')).toBeVisible(); // 重拍後就可以調整了
     expect(errors).toEqual([]);
 });
 
@@ -221,6 +338,7 @@ for (const [width, height] of [[320, 568], [390, 664], [740, 340]]) {
         await page.click('#pdfBadgeToggle');
         await thumb(page, 1).click();
         await expect(page.locator('#editPageBtn')).toBeInViewport({ ratio: 1 });
+        await expect(page.locator('#retakePageBtn')).toBeInViewport({ ratio: 1 });
         await page.click('#editPageBtn');
         await expect(page.locator('#cancelEditBtn')).toBeVisible();
         expect(await findLayoutProblems(page)).toEqual([]);
