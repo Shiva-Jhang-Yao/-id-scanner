@@ -80,7 +80,7 @@
             <div class="privacy-note">🔒 全程在你的手機處理，照片不會上傳任何伺服器</div>
         </div>
         <div class="version-badge">
-            v2.24.0
+            v2.25.0
         </div>
     </div>
 
@@ -526,12 +526,15 @@
                     <button id="btnShareCardSheet" class="button-panel is-hidden">📤 分享拼版</button>
                     <span class="modal-action-note">每 2 頁一張 A4：上正面、下反面，實際大小</span>
                 </div>
-                <select id="pagesQuality" class="compact-select" aria-label="檔案大小">
-                    <option value="high">檔案：清晰</option>
-                    <option value="normal">檔案：一般</option>
-                    <option value="small">檔案：小檔案</option>
-                </select>
-                <button id="btnPreviewClear" class="button-panel modal-clear">🗑️ 清空全部</button>
+                <div class="modal-tools">
+                    <select id="pagesQuality" class="compact-select" aria-label="檔案大小">
+                        <option value="high">檔案：清晰</option>
+                        <option value="normal">檔案：一般</option>
+                        <option value="small">小檔案</option>
+                    </select>
+                    <button id="btnPagesWatermark" class="button-panel button-muted"><span aria-hidden="true">💧 </span>浮水印</button>
+                    <button id="btnPreviewClear" class="button-panel modal-clear"><span aria-hidden="true">🗑️ </span>清空</button>
+                </div>
             </div>
         </div>
     </div>
@@ -544,7 +547,8 @@
 
     <!-- 遮蓋個資 / 浮水印 -->
     <div id="markupPanel" class="markup-panel is-hidden" role="dialog" aria-modal="true" aria-label="遮蓋個資與浮水印">
-        <div class="markup-tabs" role="tablist">
+        <h2 id="markupPagesTitle" class="markup-pages-title is-hidden" tabindex="-1"></h2>
+        <div id="markupTabs" class="markup-tabs" role="tablist">
             <button id="markupTabRedact" class="markup-tab" role="tab" aria-controls="markupRedactTools">⬛ 遮蓋個資</button>
             <button id="markupTabWatermark" class="markup-tab" role="tab" aria-controls="markupWatermarkTools">💧 浮水印</button>
         </div>

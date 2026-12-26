@@ -433,14 +433,14 @@ test('證件重拍：放棄時原本的還在，遮蓋過的會提醒；重新�
         await chooser.setFiles(await upload(page, { ...CARD, text: 'NEW 678' }));
         await ready(page);
     };
-    await retake('正面', '原本的遮蓋和浮水印要重新加上');
+    await retake('正面', '原本的遮蓋要重新加上');
     await page.goBack();
     await expect(page.locator('#cardExport')).toBeVisible();
     expect(JSON.stringify(await getSides(page)) === JSON.stringify(before)).toBe(true);
 
     await retake('正面', '重拍正面');
     await crop(page);
-    await expect(page.locator('#resultMarkupInfo')).toContainText('遮蓋和浮水印已經清除');
+    await expect(page.locator('#resultMarkupInfo')).toContainText('遮蓋已經清除');
     await finishSide(page);
     const after = await getSides(page);
     expect(after[0] !== before[0]).toBe(true);
@@ -455,7 +455,7 @@ test('證件重拍：放棄時原本的還在，遮蓋過的會提醒；重新�
     await expect(page.locator('#retakePageBtn')).toBeVisible();
     await expect(page.locator('#editPageBtn')).toBeHidden(); // 原本的照片沒有暫存
     await page.click('#resultViewerClose');
-    await retake('反面', '如果原本有遮蓋或浮水印');
+    await retake('反面', '如果原本有遮蓋');
     await crop(page);
     await finishSide(page);
     await view(page, '反面');

@@ -1010,10 +1010,24 @@ body.preview-open #appToast { bottom: calc(16px + env(safe-area-inset-bottom)); 
     font-size: 0.78rem;
     line-height: 1.4;
 }
-.modal-clear {
-    width: 100%;
+.modal-tools {
+    grid-column: 1 / -1;
+    display: flex;
+    gap: 6px;
+}
+.modal-tools > * { flex: 1 1 auto; }
+.modal-tools .compact-select { width: auto; min-width: 0; }
+.modal-tools .button-panel {
+    width: auto;
     min-height: 44px;
     margin: 0;
+    padding: 6px 8px;
+    white-space: nowrap;
+}
+@media (max-width: 360px) {
+    .modal-tools .button-panel span { display: none; } /* 留位置給檔案大小的文字 */
+}
+.modal-clear {
     background: transparent;
     color: var(--color-accent-text);
     border: 1px solid currentColor;
@@ -1125,6 +1139,15 @@ body.preview-open #appToast { bottom: calc(16px + env(safe-area-inset-bottom)); 
     overflow-y: auto;
     overscroll-behavior: contain;
 }
+.markup-pages-title {
+    margin: 0;
+    font-size: 1.05rem;
+    line-height: 44px;
+    text-align: center;
+    outline: none;
+}
+.markup-pages-title.is-hidden,
+.markup-tabs.is-hidden,
 .markup-panel.is-hidden,
 .markup-tools.is-hidden { display: none; }
 body.markup-open { overflow: hidden; }
@@ -1232,7 +1255,7 @@ body.markup-open { overflow: hidden; }
         grid-template-columns: 270px 1fr;
         grid-template-rows: auto 1fr auto;
     }
-    .markup-tabs, .markup-tools, .markup-footer { grid-column: 1; }
+    .markup-pages-title, .markup-tabs, .markup-tools, .markup-footer { grid-column: 1; }
     .markup-tools { overflow-y: auto; }
     .markup-buttons { flex-wrap: wrap; }
     /* 裁切、調整、匯出：照片放左邊，控制項放右邊 */

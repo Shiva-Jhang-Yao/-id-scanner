@@ -249,7 +249,7 @@ async function processImage(payload) {
         // -------- Step 8: 圓角補白、輸出 --------
         if (cornerRadii) imageFilters.fillRoundedCorners(finalResult, cornerRadii);
         if (filters.binarize) {
-            const blob = await imageFilters.encodeBlackWhitePng(finalResult.data, finalResult.cols, finalResult.rows);
+            const blob = await imageFilters.encodeGrayPng(finalResult.data, finalResult.cols, finalResult.rows);
             if (blob) return { blob, width: finalResult.cols, height: finalResult.rows };
         }
         // 直接把 finalResult.data 包成 ImageData 再放到 OffscreenCanvas
