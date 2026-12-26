@@ -181,3 +181,19 @@ export async function applyMarkup(page) {
     // 比較結果而不是內容，失敗時才不會印出整張圖片
     await expect.poll(async () => await resultSrc(page) !== before).toBe(true);
 }
+
+// 手機裡實際暫存了什麼。name：'id-scanner' 是多頁文件，'id-scanner-card' 是證件正反面
+const readDraft = (page, name) => page.evaluate(name => new Promise((resolve, reject) => {
+    const open = indexedDB.open(name);
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+        const store = open.result.transaction('draft').objectStore('draft');
+        const keys = store.getAllKeys(), meta = store.get('meta');
+        store.transaction.oncomplete = () => {
+            open.result.close();
+            resolve({ entries: keys.result.length, pages: meta.result?.order.length ?? 0 });
+        };
+    };
+}), name);
+export const expectDraft = (page, expected, name = 'id-scanner') => expect.poll(() => readDraft(page, name)).toEqual(expected);
+export const EMPTY_DRAFT = { entries: 0, pages: 0 };

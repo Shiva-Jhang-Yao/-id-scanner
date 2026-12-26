@@ -1,14 +1,16 @@
 import { isCardShaped } from './pdf-export.js';
 
 // 證件正反面模式：引導使用者先掃正面、再掃反面，最後排在同一張 A4。
-// 兩面分開存放，不會和「多頁文件」混在一起；只存在記憶體裡。
+// 兩面分開存放，不會和「多頁文件」混在一起。
 //
 // - pickPhoto(source)：打開相機或相簿，source 是 'camera' | 'gallery'
 // - onStart() / onExit()：進入或離開時切換畫面
 // - 匯出由呼叫端處理，完成後呼叫 markExported()
+// - onChange(sides, details)：掃好的內容有變，讓呼叫端暫存；沒有需要留的內容時 sides 是空陣列。
+//   暫存的內容用 restore(sides, details) 還原
 export const SIDE_NAMES = ['正面', '反面'];
 
-export function createCardMode({ pickPhoto, onStart, onExit }) {
+export function createCardMode({ pickPhoto, onStart, onExit, onChange }) {
     const byId = id => document.getElementById(id);
     const card = byId('cardModeCard');
     const slots = [...card.querySelectorAll('.card-side')].map(element => ({
@@ -37,6 +39,7 @@ export function createCardMode({ pickPhoto, onStart, onExit }) {
 
     const getSides = () => sides.filter(Boolean);
     const hasUnsaved = () => active && getSides().length > 0 && !exported;
+    const notifyChange = () => onChange(hasUnsaved() ? getSides() : [], { source, frontOnly, watermark });
     // 現在要掃的是哪一面；都有了是 -1
     const getCurrentSide = () => replacing ?? sides.indexOf(null);
 
@@ -84,7 +87,16 @@ export function createCardMode({ pickPhoto, onStart, onExit }) {
     function start() {
         reset();
         active = true;
+        notifyChange();
         onStart();
+    }
+
+    function restore(savedSides, details) {
+        reset();
+        active = true;
+        sides = [savedSides[0], savedSides[1] || null];
+        ({ source = source, frontOnly = frontOnly, watermark = watermark } = details);
+        onStart(); // 暫存裡已經有同樣的內容，不用再存一次
     }
 
     const confirmDiscard = () => !hasUnsaved() || window.confirm('掃好的證件還沒儲存或分享，離開就沒了。要繼續嗎？');
@@ -94,6 +106,7 @@ export function createCardMode({ pickPhoto, onStart, onExit }) {
         if (!confirmDiscard()) return false;
         reset();
         active = false;
+        notifyChange();
         render();
         onExit();
         return true;
@@ -106,11 +119,13 @@ export function createCardMode({ pickPhoto, onStart, onExit }) {
     slots.forEach(({ button }, i) => button.addEventListener('click', () => pick(source, i)));
     byId('cardFrontOnlyBtn').addEventListener('click', () => {
         frontOnly = true;
+        notifyChange();
         render();
     });
     byId('cardSwapBtn').addEventListener('click', () => {
         sides.reverse();
         exported = false;
+        notifyChange();
         render();
     });
     byId('cardRestartBtn').addEventListener('click', () => {
@@ -121,6 +136,7 @@ export function createCardMode({ pickPhoto, onStart, onExit }) {
         isActive: () => active,
         render,
         requestExit,
+        restore,
         hasUnsaved,
         getCurrentSide,
         getSides,
@@ -133,6 +149,7 @@ export function createCardMode({ pickPhoto, onStart, onExit }) {
             replacing = null;
             exported = false;
             watermark = usedWatermark;
+            notifyChange();
         },
         // 目前這一面完成後，還要掃哪一面；沒有是 -1
         getNextSide: () => (frontOnly ? -1 : sides.findIndex((side, i) => !side && i !== getCurrentSide())),
@@ -142,6 +159,7 @@ export function createCardMode({ pickPhoto, onStart, onExit }) {
         markExported(exportedSides) {
             if (exportedSides.length !== getSides().length || exportedSides.some((side, i) => side !== getSides()[i])) return;
             exported = true;
+            notifyChange();
             render();
         }
     };
