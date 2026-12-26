@@ -88,6 +88,8 @@ export function createFilterControls({ onChange }) {
         getState: () => state,
         setState,
         reset: () => setState(DEFAULTS),
+        // 還原暫存的設定；舊版本留下、現在沒有的項目略過
+        restore: saved => setState(Object.fromEntries(Object.entries(DEFAULTS).map(([key, value]) => [key, saved?.[key] ?? value]))),
         // 影像處理使用的參數
         getParams: () => ({
             whiteBalance: state.chkWhiteBalance,

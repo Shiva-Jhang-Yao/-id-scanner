@@ -159,6 +159,7 @@ export function initScannerApp() {
 
     // 證件正反面模式：和一般掃描用同樣的裁切和調整畫面，掃好的兩面另外存放
     let nameBeforeCardMode = '';
+    const cardDraft = createDraftStore('id-scanner-card');
     const cardMode = createCardMode({
         pickPhoto: source => (source === 'camera' ? cameraInput : galleryInput).click(),
         onStart: () => {
@@ -170,7 +171,13 @@ export function initScannerApp() {
         onExit: () => {
             setCustomFileName(nameBeforeCardMode); // 還給還沒匯出的多頁文件
             goHome();
-        }
+        },
+        // 濾鏡一起存，之後補掃反面才會和正面一致
+        onChange: (sides, details) => cardDraft.save(sides.map(side => side.dataUrl), {
+            ...details,
+            sizes: sides.map(({ width, height }) => ({ width, height })),
+            filters: filterControls.getState()
+        })
     });
     for (const input of [cameraInput, galleryInput]) {
         input.addEventListener('cancel', () => cardMode.cancelReplacing());
@@ -237,18 +244,31 @@ export function initScannerApp() {
     }
 
     // 還沒匯出的頁面暫存在手機裡；已經匯出過的不留
-    const draft = createDraftStore();
-    const saveDraft = () => draft.save(pagesExported ? [] : state.pdfPages);
-    async function restoreDraft() {
-        const pages = await draft.load();
+    const draft = createDraftStore('id-scanner');
+    const saveDraft = () => draft.save(pagesExported ? [] : state.pdfPages, { filters: filterControls.getState() });
+    const askRestore = (message, label) => askChoice(`${message}還沒匯出，要繼續嗎？圖片只暫存在這支手機；超過 24 小時，下次開啟時會自動刪除。`, [
+        { value: 'restore', label },
+        { value: 'delete', label: '刪除，重新開始' }
+    ], { canCancel: false });
+
+    // 沒有明確選擇刪除，就保留
+    async function restorePagesDraft() {
+        const { pages, details } = await draft.load();
         if (!pages.length) return;
-        const choice = await askChoice(`上次有 ${pages.length} 頁還沒匯出，要繼續嗎？這些頁面只暫存在這支手機；超過 24 小時，下次開啟時會自動刪除。`, [
-            { value: 'restore', label: `繼續上次的 ${pages.length} 頁` },
-            { value: 'delete', label: '刪除，重新開始' }
-        ], { canCancel: false });
-        // 沒有明確選擇刪除，就保留
-        setPages(choice === 'delete' ? state.pdfPages : [...pages, ...state.pdfPages]);
+        const choice = await askRestore(`上次有 ${pages.length} 頁`, `繼續上次的 ${pages.length} 頁`);
+        if (choice === 'delete') return saveDraft();
+        if (currentView() === 'home') filterControls.restore(details.filters);
+        setPages([...pages, ...state.pdfPages]);
         updateQueueBar();
+    }
+    async function restoreCardDraft() {
+        const { pages, details } = await cardDraft.load();
+        if (!pages.length) return;
+        const choice = await askRestore(`上次掃好的證件${pages.length === 2 ? '正反面' : '正面'}`, '繼續上次的證件');
+        if (choice === 'delete') return cardDraft.save([]);
+        if (currentView() !== 'home') return; // 已經開始處理別的照片，不要打斷；下次開啟再問
+        cardMode.restore(pages.map((dataUrl, i) => ({ dataUrl, ...details.sizes[i] })), details);
+        filterControls.restore(details.filters);
     }
 
     // 正在累積同一份多頁文件
@@ -277,12 +297,13 @@ export function initScannerApp() {
 
     // 已經匯出或暫存好的頁面，重新載入也不會遺失
     const hasUnsavedPages = () => state.pdfPages.length > 0 && !pagesExported && !draft.isSaved(state.pdfPages);
+    const hasUnsavedCard = () => cardMode.hasUnsaved() && !cardDraft.isSaved(cardMode.getSides().map(side => side.dataUrl));
 
     // 重新載入頁面會遺失的內容；沒有則回傳空字串
     function getUnsavedWork() {
         const items = [];
         if (hasUnsavedPages()) items.push(`已加入的 ${state.pdfPages.length} 頁文件`);
-        if (cardMode.hasUnsaved()) items.push('還沒儲存的證件正反面');
+        if (hasUnsavedCard()) items.push('還沒儲存的證件正反面');
         if (hasUnsavedResult()) items.push('目前這張還沒保存的結果');
         if (queue.waiting.length) items.push(`還沒處理的 ${queue.waiting.length} 張照片`);
         return items.join('、');
@@ -291,7 +312,7 @@ export function initScannerApp() {
     // 關閉或重新整理前提醒；文字由瀏覽器決定，不能自訂。
     let unloadWarningEnabled = true;
     window.addEventListener('beforeunload', (e) => {
-        if (!unloadWarningEnabled || (!hasUnsavedPages() && !cardMode.hasUnsaved() && !hasUnsavedResult() && !queue.waiting.length)) return;
+        if (!unloadWarningEnabled || (!hasUnsavedPages() && !hasUnsavedCard() && !hasUnsavedResult() && !queue.waiting.length)) return;
         e.preventDefault();
         e.returnValue = ''; // 舊版瀏覽器需要
     });
@@ -2675,7 +2696,7 @@ export function initScannerApp() {
         });
     }
 
-    restoreDraft();
+    restorePagesDraft().then(restoreCardDraft); // 證件會切換到證件模式，所以最後才問
 
     return {
         onOpenCvReady,

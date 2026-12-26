@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
-import { addPage, applyMarkup, CARD, createPhoto, crop, DATE, download, dragOnMarkup, findLayoutProblems, openApp, readRegion, resultSrc, scan, watchPage } from './helpers.js';
+import { addPage, applyMarkup, CARD, createPhoto, crop, DATE, download, dragOnMarkup, EMPTY_DRAFT, expectDraft, findLayoutProblems, openApp, readRegion, resultSrc, scan, waitForEngine, watchPage } from './helpers.js';
 
 const BACK = { ...CARD, paper: '#c8d8f0', text: 'BACK' };
 const upload = async (page, photo) => ({ name: 'photo.jpg', mimeType: 'image/jpeg', buffer: photo ? await createPhoto(page, photo) : Buffer.from('不是圖片') });
@@ -169,6 +169,102 @@ test('證件正反面：返回鍵一層一層退，不影響原本的多頁文�
     await scan(page);
     await expect(page.locator('#toExportBtn')).toBeVisible(); // 回到一般模式
     await expect(page.locator('#cardSideDoneBtn')).toBeHidden();
+    expect(errors).toEqual([]);
+});
+
+const CARD_DRAFT = 'id-scanner-card';
+const answer = (page, name) => page.locator('#choiceDialog').getByRole('button', { name }).click();
+
+test('證件暫存：拍反面時網頁被關掉，可以接著掃反面，匯出後刪除', async ({ page }) => {
+    const { dialogs, errors } = watchPage(page);
+    await openApp(page);
+    await page.click('#btnCardMode');
+    await capture(page, '#cardCameraBtn', CARD);
+    await page.click('[data-filter="grayscale"]');
+    await expect(page.locator('#resultCard')).not.toHaveClass(/is-busy/);
+    await page.click('#watermarkBtn');
+    await page.fill('#watermarkText', '僅供測試使用');
+    await applyMarkup(page);
+    const front = await resultSrc(page);
+    await Promise.all([page.waitForEvent('filechooser'), finishSide(page)]); // 相機打開了
+    await expectDraft(page, { entries: 2, pages: 1 }, CARD_DRAFT);
+
+    for (let i = 0; i < 2; i++) { // 連續被關掉兩次也一樣
+        await page.reload();
+        await expect(page.locator('#choiceMessage')).toContainText('上次掃好的證件正面還沒匯出');
+        await answer(page, '繼續上次的證件');
+        await waitForEngine(page);
+        await expect(page.locator('#cardModeHint')).toContainText('第 2 步');
+    }
+    expect(dialogs).toEqual([]); // 已經存好了，重新載入前不用再警告
+    expect(await sideSrc(page, 0) === front).toBe(true);
+    await capture(page, '#cardCameraBtn', BACK);
+    await expect(page.locator('#filterPresets [aria-pressed="true"]')).toHaveText('黑白');
+    await expect(page.locator('#resultMarkupInfo')).toContainText('僅供測試使用');
+    const back = await resultSrc(page);
+    await finishSide(page);
+    await page.click('#cardSwapBtn');
+    await expectDraft(page, { entries: 3, pages: 2 }, CARD_DRAFT);
+
+    await page.waitForTimeout(300);
+    await page.reload();
+    await expect(page.locator('#choiceMessage')).toContainText('上次掃好的證件正反面');
+    await answer(page, '繼續上次的證件');
+    await expect(page.locator('#cardExport')).toBeVisible();
+    expect(await sideSrc(page, 0) === back).toBe(true); // 對調過的順序
+    await waitForEngine(page);
+    await download(page, () => page.click('#cardSaveBtn'));
+    await expectDraft(page, EMPTY_DRAFT, CARD_DRAFT);
+    await page.goBack();
+    await expect(page.locator('#uploadCard')).toBeVisible();
+    expect(errors).toEqual([]);
+    expect(dialogs).toEqual([]);
+});
+
+test('證件暫存：離開、再掃一組或選擇刪除後，手機裡不會留下圖片', async ({ page }) => {
+    watchPage(page);
+    await openApp(page);
+    const scanFront = async () => {
+        await capture(page, '#cardGalleryBtn', CARD);
+        await finishSide(page);
+        await expectDraft(page, { entries: 2, pages: 1 }, CARD_DRAFT);
+    };
+    await page.click('#btnCardMode');
+    await scanFront();
+    await page.click('#cardFrontOnlyBtn');
+    await page.click('#cardRestartBtn');
+    await expectDraft(page, EMPTY_DRAFT, CARD_DRAFT);
+    await scanFront();
+    await page.click('#cardExitBtn');
+    await expectDraft(page, EMPTY_DRAFT, CARD_DRAFT);
+    await page.click('#btnCardMode');
+    await scanFront();
+    await page.reload();
+    await answer(page, '刪除，重新開始');
+    await expectDraft(page, EMPTY_DRAFT, CARD_DRAFT);
+    await expect(page.locator('#uploadCard')).toBeVisible();
+});
+
+test('證件暫存：和多頁文件分開，兩邊都能繼續', async ({ page }) => {
+    const { errors } = watchPage(page);
+    await openApp(page);
+    await scan(page);
+    await addPage(page);
+    await page.click('#btnCardMode');
+    await capture(page, '#cardGalleryBtn', CARD);
+    await finishSide(page);
+    await page.click('#cardFrontOnlyBtn');
+    await expectDraft(page, { entries: 2, pages: 1 }, CARD_DRAFT);
+    await page.waitForTimeout(300);
+    await page.reload();
+    await answer(page, '繼續上次的 1 頁');
+    await answer(page, '繼續上次的證件');
+    await waitForEngine(page);
+    await expect(page.locator('#cardExport')).toBeVisible(); // 只要正面，不用再選一次
+    await download(page, () => page.click('#cardSaveBtn'));
+    await page.click('#cardExitBtn');
+    await expect(page.locator('#pdfPageCount')).toHaveText('1');
+    await expectDraft(page, { entries: 2, pages: 1 }); // 匯出證件不影響多頁文件
     expect(errors).toEqual([]);
 });
 

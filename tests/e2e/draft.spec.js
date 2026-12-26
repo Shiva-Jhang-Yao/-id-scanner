@@ -1,21 +1,6 @@
 import { test, expect } from '@playwright/test';
-import { addPage, CARD, download, openApp, scan, waitForEngine, watchPage } from './helpers.js';
+import { addPage, CARD, download, EMPTY_DRAFT as EMPTY, expectDraft, openApp, scan, waitForEngine, watchPage } from './helpers.js';
 
-// 手機裡實際存了什麼
-const readDraft = page => page.evaluate(() => new Promise((resolve, reject) => {
-    const open = indexedDB.open('id-scanner');
-    open.onerror = () => reject(open.error);
-    open.onsuccess = () => {
-        const store = open.result.transaction('draft').objectStore('draft');
-        const keys = store.getAllKeys(), meta = store.get('meta');
-        store.transaction.oncomplete = () => {
-            open.result.close();
-            resolve({ entries: keys.result.length, pages: meta.result?.order.length ?? 0 });
-        };
-    };
-}));
-const expectDraft = (page, expected) => expect.poll(() => readDraft(page)).toEqual(expected);
-const EMPTY = { entries: 0, pages: 0 };
 const choose = (page, name) => page.locator('#choiceDialog').getByRole('button', { name }).click();
 
 async function scanPages(page, count) {
@@ -58,6 +43,21 @@ test('暫存：網頁被關掉重開後可以繼續，順序不變，匯出後�
     await expect(page.locator('#choiceDialog')).toBeHidden();
     await expect(page.locator('#pdfCart')).toBeHidden();
     expect(errors).toEqual([]);
+});
+
+test('暫存：重新打開後，下一頁還是沿用同樣的濾鏡', async ({ page }) => {
+    watchPage(page);
+    await openApp(page);
+    await scan(page);
+    await page.click('[data-filter="grayscale"]');
+    await expect(page.locator('#resultCard')).not.toHaveClass(/is-busy/);
+    await addPage(page);
+    await expectDraft(page, { entries: 2, pages: 1 });
+    await page.reload();
+    await choose(page, '繼續上次的 1 頁');
+    await waitForEngine(page);
+    await scan(page);
+    await expect(page.locator('#filterPresets [aria-pressed="true"]')).toHaveText('黑白');
 });
 
 test('暫存：選擇刪除或清空後，手機裡不會留下圖片', async ({ page }) => {
