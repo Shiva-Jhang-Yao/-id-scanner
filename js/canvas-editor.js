@@ -274,11 +274,14 @@ export function initScannerApp() {
     let appendToExported = false; // 已經選了「接在上一份後面」，加入這一頁時不要再問
 
     // 每一頁怎麼做出來的（照片、裁切範圍、濾鏡、遮蓋…），之後才能重新調整：頁面 → 來源。
-    // 只留在記憶體裡、不暫存，因為原本的照片沒有遮蓋
+    // 只留在記憶體裡、不暫存，因為原本的照片沒有遮蓋。
+    // 重新開啟後還原的頁面沒有照片（file），只能加浮水印；已經有浮水印的（isBaked）不能更換
     const pageSources = new Map();
+    let documentWatermark = null; // 一次套用到每一頁的浮水印；之後加進這份文件的頁面也會加上
 
     function setPages(pages) {
         state.pdfPages = pages;
+        if (!pages.length) documentWatermark = null;
         [...pageSources.keys()].filter(page => !pages.includes(page)).forEach(page => pageSources.delete(page));
         pdfPageCount.textContent = pages.length;
         pdfBadgeToggle.setAttribute('aria-label', `多頁文件 ${pages.length} 頁`);
@@ -288,7 +291,11 @@ export function initScannerApp() {
 
     // 還沒匯出的頁面暫存在手機裡；已經匯出過的不留
     const draft = createDraftStore('id-scanner');
-    const saveDraft = () => draft.save(pagesExported ? [] : state.pdfPages, { filters: filterControls.getState() });
+    const saveDraft = () => draft.save(pagesExported ? [] : state.pdfPages, {
+        filters: filterControls.getState(),
+        documentWatermark,
+        watermarks: state.pdfPages.map(page => pageSources.get(page)?.markup.watermark)
+    });
     const askRestore = (message, label) => askChoice(`${message}還沒匯出，要繼續嗎？圖片只暫存在這支手機；超過 24 小時，下次開啟時會自動刪除。`, [
         { value: 'restore', label },
         { value: 'delete', label: '刪除，重新開始' }
@@ -301,6 +308,11 @@ export function initScannerApp() {
         const choice = await askRestore(`上次有 ${pages.length} 頁`, `繼續上次的 ${pages.length} 頁`);
         if (choice === 'delete') return saveDraft();
         if (currentView() === 'home') filterControls.restore(details.filters);
+        pages.forEach((page, i) => {
+            const watermark = details.watermarks?.[i] || createEmptyMarkup().watermark;
+            pageSources.set(page, { original: { dataUrl: page }, turns: 0, markup: { boxes: [], watermark }, isBaked: !!watermark.text });
+        });
+        documentWatermark = details.documentWatermark || documentWatermark;
         setPages([...pages, ...state.pdfPages]);
         updateQueueBar();
     }
@@ -579,7 +591,7 @@ export function initScannerApp() {
     // 目前文件的每一頁；證件模式是正面、反面。source 是怎麼做出來的，沒有就不能重新調整
     const getDocumentPages = () => (cardMode.isActive()
         ? cardMode.getSides().map(({ dataUrl, source }, i) => ({ dataUrl, source, name: SIDE_NAMES[i], unit: '面' }))
-        : state.pdfPages.map((dataUrl, i) => ({ dataUrl, source: pageSources.get(dataUrl), name: `第 ${i + 1} 頁`, unit: '頁' })));
+        : state.pdfPages.map((dataUrl, i) => ({ dataUrl, source: pageSources.get(dataUrl)?.file && pageSources.get(dataUrl), name: `第 ${i + 1} 頁`, unit: '頁' })));
 
     let editingPage = null; // { index, page, unit, source, isLoaded, previous }：previous 是打開前的濾鏡和比例
 
@@ -607,7 +619,7 @@ export function initScannerApp() {
         const { dataUrl: page, source: details, name } = getDocumentPages()[index];
         const isCard = cardMode.isActive();
         // 重新開啟後的頁面不知道有沒有遮蓋過，也要提醒，才不會漏掉
-        const note = !details ? '\n如果原本有遮蓋或浮水印，要重新加上。' : hasMarkup(details.markup) ? '\n原本的遮蓋和浮水印要重新加上。' : '';
+        const note = !details ? '\n如果原本有遮蓋，要重新加上。' : details.markup.boxes.length ? '\n原本的遮蓋要重新加上。' : '';
         const source = await askPhotoSource(`重拍${name}。按「${isCard ? '完成' : '更新'}」之前，原本的${isCard ? name : '頁面'}都還在。${note}`);
         if (source && isCard) cardMode.retakeSide(source, index);
         else if (source) pickPhotos(source, { multiple: false, onPick: files => startPageRetake(page, files.slice(0, 1)) });
@@ -640,11 +652,11 @@ export function initScannerApp() {
             index, page, unit: '頁', source, isLoaded: true, // 新照片走一般的裁切流程
             previous: { filters: filterControls.getState(), ratio: aspectRatioSelect.value }
         };
-        if (source) { // 和原本那一頁用同樣的設定
+        if (source?.file) { // 和原本那一頁用同樣的設定
             filterControls.setState(source.filters);
             aspectRatioSelect.value = source.ratio;
-            resultMarkup = source.markup; // 裁切後會提醒遮蓋已經清除
         }
+        if (source) resultMarkup = source.markup; // 浮水印沿用，裁切後會提醒遮蓋已經清除
         queue = { total: 1, waiting: files, fromCamera: false };
         await openNextPhoto();
     }
@@ -920,14 +932,14 @@ export function initScannerApp() {
     }
     document.getElementById('rotateResultBtn').addEventListener('click', () => setResultTurns((cleanResult.turns + 1) % 4));
 
-    // wasCleared：重新裁切後位置已經不同，遮蓋和浮水印不能沿用，一定要讓使用者知道
+    // wasCleared：重新裁切後位置已經不同，遮蓋不能沿用，一定要讓使用者知道
     function updateMarkupInfo(wasCleared = false) {
         const info = document.getElementById('resultMarkupInfo');
         const applied = [];
         if (resultMarkup.boxes.length) applied.push(`⬛ 已遮蓋 ${resultMarkup.boxes.length} 處`);
         const label = getWatermarkLabel(resultMarkup.watermark);
         if (label) applied.push(`💧 浮水印：${label}`);
-        if (wasCleared) applied.unshift(`⚠️ 裁切範圍變了，之前的遮蓋${label ? '' : '和浮水印'}已經清除，需要的話請重新加上。`);
+        if (wasCleared) applied.unshift(`⚠️ 裁切範圍變了，之前的遮蓋已經清除，需要的話請重新加上。`);
         info.textContent = applied.join('　');
         info.className = `source-quality-note ${wasCleared ? 'warning' : 'ok'}`;
         updateResultInfo();
@@ -942,7 +954,7 @@ export function initScannerApp() {
 
     const syncBackNavigation = createBackNavigation({
         getDepth: () => VIEWS.indexOf(currentView()) + (cardMode.isActive() ? 1 : 0) + (editingPage ? 1 : 0)
-            + (hasOpenPanel() ? 1 : 0) + (isPreviewOpen() && isResultViewerOpen() ? 1 : 0),
+            + (hasOpenPanel() ? 1 : 0) + (isPreviewOpen() && (isResultViewerOpen() || markupEditor.isOpen()) ? 1 : 0),
         goBack: () => {
             if (isChoiceOpen()) { // 正在問問題：返回鍵只關掉視窗
                 closeChoice();
@@ -2282,10 +2294,13 @@ export function initScannerApp() {
         const previous = cleanResult?.original;
         const sameArea = refilter && previous?.width === original.width && previous.height === original.height;
         const markup = sameArea ? resultMarkup : createEmptyMarkup();
-        // 證件的另一面沿用同樣的浮水印；重新調整時沿用這一面自己的
-        const cardWatermark = cardMode.isActive() && editingPage ? resultMarkup.watermark : cardMode.getWatermark();
-        if (!sameArea && cardWatermark) markup.watermark = { ...cardWatermark };
-        const markupCleared = !sameArea && (resultMarkup.boxes.length > 0 || (hasMarkup(resultMarkup) && !hasMarkup(markup)));
+        if (!sameArea) {
+            // 重新裁切時沿用原本的浮水印；新的一頁用整份文件的，證件的另一面用上一面的
+            const carried = editingPage ? null : cardMode.isActive() ? cardMode.getWatermark() : isAddingToDocument() ? documentWatermark : null;
+            const watermark = resultMarkup.watermark.text ? resultMarkup.watermark : carried;
+            if (watermark) markup.watermark = { ...watermark };
+        }
+        const markupCleared = !sameArea && resultMarkup.boxes.length > 0;
         const result = await renderResult(original, resultTurns, markup);
         if (isCancelled()) return;
         showResult(result);
@@ -2581,7 +2596,7 @@ export function initScannerApp() {
             if (cornerRadii) imageFilters.fillRoundedCorners(finalResult, cornerRadii);
             const outputCanvas = document.getElementById('offscreenCanvas');
             cv.imshow(outputCanvas, finalResult);
-            const png = isBinarize && await imageFilters.encodeBlackWhitePng(finalResult.data, finalResult.cols, finalResult.rows);
+            const png = isBinarize && await imageFilters.encodeGrayPng(finalResult.data, finalResult.cols, finalResult.rows);
             const dataUrl = png ? await blobToDataURL(png) : outputCanvas.toDataURL('image/jpeg', 0.95);
             if (isCancelled()) return 'cancelled';
             await showResultCard({ dataUrl, width: finalW, height: finalH }, refilter, isCancelled);
@@ -2818,6 +2833,50 @@ export function initScannerApp() {
     // 每頁一張 A4
     const createPagesPdf = async pages => createA4Pdf(await loadPages(pages));
 
+    // ---------- 每一頁都加上同樣的浮水印 ----------
+    document.getElementById('btnPagesWatermark').addEventListener('click', async () => {
+        const sources = state.pdfPages.map(page => pageSources.get(page));
+        const first = sources.find(source => !source.isBaked); // 用第一個可以更換的頁面預覽
+        if (!first) return showNotice('這些頁面在重新打開 App 之前就加了浮水印，不能更換。要更換請重拍。');
+        try {
+            const { clean } = await renderResult(first.original, first.turns, createEmptyMarkup());
+            const watermark = documentWatermark || first.markup.watermark;
+            await markupEditor.openForPages(clean.dataUrl, { boxes: first.markup.boxes, watermark }, { count: sources.length, apply: applyWatermarkToPages });
+        } catch (err) {
+            console.error('無法開啟浮水印', err);
+            showNotice('無法開啟浮水印，請再試一次。');
+        }
+    });
+
+    // 全部做好才一起換掉，途中取消或失敗時每一頁都維持原樣
+    async function applyWatermarkToPages(watermark, { onProgress, isCancelled }) {
+        const pages = [], sources = new Map(), kept = [];
+        for (const [i, page] of state.pdfPages.entries()) {
+            onProgress(i + 1);
+            const source = pageSources.get(page), { boxes, watermark: current } = source.markup;
+            const isSame = watermark.text ? JSON.stringify(current) === JSON.stringify(watermark) : !current.text;
+            if (isSame || source.isBaked) {
+                if (!isSame) kept.push(i + 1);
+                pages.push(page);
+                continue;
+            }
+            const markup = { boxes, watermark: { ...watermark } };
+            const { shown } = await renderResult(source.original, source.turns, markup);
+            if (isCancelled()) return;
+            pages.push(shown.dataUrl);
+            sources.set(shown.dataUrl, { ...source, markup });
+        }
+        documentWatermark = watermark.text ? { ...watermark } : null;
+        if (sources.size) pagesExported = false; // 內容變了，要重新匯出
+        sources.forEach((source, page) => pageSources.set(page, source));
+        dismissToastAction(); // 刪除的那一頁沒有新的浮水印，不能再復原
+        setPages(pages);
+        renderPdfPreview();
+        const done = pages.length - kept.length;
+        showToast(watermark.text ? `${done} 頁都有浮水印了` : `已移除 ${done} 頁的浮水印`);
+        if (kept.length) showNotice(`第 ${kept.join('、')} 頁的浮水印是重新打開 App 之前加的，不能更換，維持原樣。要更換請重拍。`);
+    }
+
     // 證件拼版：每 2 頁拼成一張 A4（上正面、下反面，實際大小）。使用者取消時回傳 null
     async function createConfirmedCardSheetPdf(pages) {
         const images = await loadPages(pages);
@@ -2876,7 +2935,7 @@ export function initScannerApp() {
     // 直接刪除，幾秒內可以復原
     function deletePage(index) {
         const page = state.pdfPages[index], source = pageSources.get(page);
-        const fileName = customFileName, wasExported = pagesExported;
+        const fileName = customFileName, wasExported = pagesExported, watermark = documentWatermark;
         setPages(state.pdfPages.filter((_, i) => i !== index));
         if (currentView() === 'home') resetFileNameForNextDocument();
         setPreviewOpen(state.pdfPages.length > 0);
@@ -2888,6 +2947,7 @@ export function initScannerApp() {
                 if (source) pageSources.set(page, source);
                 pagesExported = wasExported && pagesExported;
                 if (!customFileName) setCustomFileName(fileName);
+                documentWatermark = watermark;
                 setPages(pages);
                 setPreviewOpen(true);
             }

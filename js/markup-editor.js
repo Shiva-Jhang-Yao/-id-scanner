@@ -17,6 +17,7 @@ const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 
 // onApply({ markup, blob })：blob 為 null 代表沒有任何加註，應還原成原本的結果
 // onToggle()：開啟或關閉時呼叫
+// 多頁文件一次加浮水印時，用 openForPages() 打開：只有浮水印，套用時交給呼叫端處理每一頁
 export function createMarkupEditor({ onApply, onToggle }) {
     const byId = id => document.getElementById(id);
     const panel = byId('markupPanel');
@@ -29,6 +30,7 @@ export function createMarkupEditor({ onApply, onToggle }) {
     const deleteBtn = byId('markupDelete');
     const clearBtn = byId('markupClear');
     const applyBtn = byId('markupApply');
+    const pagesTitle = byId('markupPagesTitle');
     const textInput = byId('watermarkText');
     const dateInput = byId('watermarkDate');
     const sizeInput = byId('watermarkSize');
@@ -437,7 +439,8 @@ export function createMarkupEditor({ onApply, onToggle }) {
     }
 
     // mode: 'redact' | 'watermark'
-    async function open(mode, imageUrl, markup) {
+    // pages：{ count, apply(watermark, { onProgress, isCancelled }) }，只有多頁一次加浮水印時才有
+    async function open(mode, imageUrl, markup, pages = null) {
         if (session) return;
         const image = await loadImageFromDataUrl(imageUrl);
         if (session) return;
@@ -445,6 +448,7 @@ export function createMarkupEditor({ onApply, onToggle }) {
         pointers.clear();
         session = {
             image,
+            pages,
             original: JSON.stringify(markup),
             markup: clone(markup),
             history: [],
@@ -453,13 +457,17 @@ export function createMarkupEditor({ onApply, onToggle }) {
             gesture: null
         };
         applyBtn.disabled = false;
+        applyBtn.textContent = pages?.count > 1 ? `套用到全部 ${pages.count} 頁` : '套用';
+        pagesTitle.textContent = pages ? `💧 浮水印：全部 ${pages.count} 頁` : '';
+        pagesTitle.classList.toggle('is-hidden', !pages);
+        byId('markupTabs').classList.toggle('is-hidden', !!pages);
         showWatermark(markup.watermark);
         panel.classList.remove('is-hidden');
         document.body.classList.add('markup-open');
         setMode(mode);
         updateButtons();
-        findText();
-        tabs[mode].focus({ preventScroll: true });
+        if (!pages) findText();
+        (pages ? pagesTitle : tabs[mode]).focus({ preventScroll: true });
         onToggle();
     }
 
@@ -485,7 +493,12 @@ export function createMarkupEditor({ onApply, onToggle }) {
     // 放棄修改並關閉；要先問使用者時回傳 false
     function requestClose() {
         if (!session) return true;
-        return runAfterConfirm(isDirty() ? { message: '剛才的遮蓋和浮水印還沒套用，離開就會放棄。', confirm: '放棄修改', cancel: '繼續編輯' } : null, close);
+        if (session.isApplying) { // 正在處理每一頁：停下來，頁面都維持原樣
+            close();
+            return true;
+        }
+        const what = session.pages ? '浮水印' : '遮蓋和浮水印';
+        return runAfterConfirm(isDirty() ? { message: `剛才的${what}還沒套用，離開就會放棄。`, confirm: '放棄修改', cancel: '繼續編輯' } : null, close);
     }
 
     applyBtn.addEventListener('click', async () => {
@@ -494,6 +507,7 @@ export function createMarkupEditor({ onApply, onToggle }) {
         if (current.gesture) cancelGesture();
         const markup = clone(current.markup);
         markup.watermark.text = markup.watermark.text.trim();
+        if (current.pages) return applyToPages(current, markup.watermark);
         if (JSON.stringify(markup) === current.original) {
             close();
             return;
@@ -512,6 +526,28 @@ export function createMarkupEditor({ onApply, onToggle }) {
             applyBtn.disabled = false;
         }
     });
+
+    async function applyToPages(current, watermark) {
+        applyBtn.disabled = true;
+        current.isApplying = true;
+        const isCancelled = () => session !== current;
+        try {
+            await current.pages.apply(watermark, {
+                isCancelled,
+                onProgress: (done) => { applyBtn.textContent = `處理中 ${done}／${current.pages.count}`; }
+            });
+            if (isCancelled()) return;
+            if (watermark.text) saveLastWatermark(watermark);
+            close();
+        } catch (err) {
+            console.error('套用浮水印失敗', err);
+            if (isCancelled()) return;
+            current.isApplying = false;
+            applyBtn.disabled = false;
+            applyBtn.textContent = '再試一次';
+            showNotice('套用失敗，每一頁都維持原樣。請再試一次。');
+        }
+    }
 
     byId('markupCancel').addEventListener('click', requestClose);
     tabs.redact.addEventListener('click', () => session && setMode('redact'));
@@ -536,5 +572,7 @@ export function createMarkupEditor({ onApply, onToggle }) {
         if (session && !session.gesture) fitView();
     });
 
-    return { open, close, requestClose, isOpen: () => !!session };
+    const openForPages = (imageUrl, markup, pages) => open('watermark', imageUrl, markup, pages);
+
+    return { open, openForPages, close, requestClose, isOpen: () => !!session };
 }

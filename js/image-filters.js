@@ -127,23 +127,25 @@
         if (isNoisy) removeSpecks(cv, gray, Math.max(2, Math.round((shortSide / 700) ** 2)));
     }
 
-    // 純黑白的影像存成 1 位元的 PNG：比 JPG 小很多，而且筆畫邊緣不會有雜點。
-    // rgba：每個像素 4 個位元組。瀏覽器不支援壓縮時回傳 null，由呼叫端改存 JPG
-    async function encodeBlackWhitePng(rgba, width, height) {
+    // 黑白文件存成 PNG：比 JPG 小很多，而且筆畫邊緣不會有雜點。
+    // rgba：每個像素 4 個位元組。bits：1 = 純黑白，4 = 16 階灰色（加了浮水印）。
+    // 瀏覽器不支援壓縮時回傳 null，由呼叫端改存 JPG
+    async function encodeGrayPng(rgba, width, height, bits = 1) {
         if (typeof CompressionStream === 'undefined') return null;
-        const stride = Math.ceil(width / 8) + 1; // 每一列前面多 1 個位元組，表示不使用濾波
+        const levels = 2 ** bits - 1, perByte = 8 / bits;
+        const stride = Math.ceil(width / perByte) + 1; // 每一列前面多 1 個位元組，表示不使用濾波
         const raw = new Uint8Array(stride * height);
         for (let y = 0, pixel = 0; y < height; y++) {
             const start = y * stride + 1;
             for (let x = 0; x < width; x++, pixel += 4) {
-                if (rgba[pixel] > 127) raw[start + (x >> 3)] |= 0x80 >> (x & 7);
+                raw[start + Math.floor(x / perByte)] |= Math.round(rgba[pixel] / 255 * levels) << (8 - bits - x % perByte * bits);
             }
         }
         const packed = new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new CompressionStream('deflate'))).arrayBuffer());
         const header = new DataView(new ArrayBuffer(13));
         header.setUint32(0, width);
         header.setUint32(4, height);
-        header.setUint8(8, 1); // 1 位元灰階
+        header.setUint8(8, bits); // 其餘為 0：灰階、不交錯
         return new Blob([
             new Uint8Array([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]),
             pngChunk('IHDR', new Uint8Array(header.buffer)), pngChunk('IDAT', packed), pngChunk('IEND', new Uint8Array(0))
@@ -408,6 +410,6 @@
     }
 
     globalThis.imageFilters = {
-        whiteBalance, removeShadow, binarize, encodeBlackWhitePng, findRoundedCorners, fillRoundedCorners, removeEdgeLines
+        whiteBalance, removeShadow, binarize, encodeGrayPng, findRoundedCorners, fillRoundedCorners, removeEdgeLines
     };
 })();

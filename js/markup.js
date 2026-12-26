@@ -69,11 +69,11 @@ export function fillBoxes(ctx, boxes) {
     }
 }
 
-// source 是純黑白的 PNG、改完也還是純黑白時，維持小很多的 PNG；其他情況輸出 JPG
+// source 是黑白文件的 PNG 時，維持小很多的 PNG（加了浮水印會有灰色）；其他情況輸出 JPG
 async function canvasToImage(canvas, source) {
     if (source.src.startsWith('data:image/png')) {
         const { data } = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
-        const png = isBlackWhite(data) && await globalThis.imageFilters.encodeBlackWhitePng(data, canvas.width, canvas.height);
+        const png = await globalThis.imageFilters.encodeGrayPng(data, canvas.width, canvas.height, isBlackWhite(data) ? 1 : 4);
         if (png) return png;
     }
     return canvasToJpeg(canvas);
@@ -81,7 +81,7 @@ async function canvasToImage(canvas, source) {
 
 function isBlackWhite(rgba) {
     for (let i = 0; i < rgba.length; i += 4) {
-        if ((rgba[i] !== 0 && rgba[i] !== 255) || rgba[i + 1] !== rgba[i] || rgba[i + 2] !== rgba[i]) return false;
+        if (rgba[i] !== 0 && rgba[i] !== 255) return false;
     }
     return true;
 }

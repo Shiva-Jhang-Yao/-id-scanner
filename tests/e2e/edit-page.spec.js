@@ -55,7 +55,7 @@ test('重拍：更新後只換那一頁，位置和濾鏡不變；取消時維�
     await page.click('#retakePageBtn');
     await answerDialog(page, '重拍第 1 頁', '取消');
     await expect(page.locator('#resultViewer')).toBeVisible();
-    await retake(page, NOTE, '原本的遮蓋和浮水印要重新加上');
+    await retake(page, NOTE, '原本的遮蓋要重新加上');
     await expect(page.locator('#queueText')).toContainText('第 1 頁');
     await expect(page.locator('#btnSkipPhoto')).toBeHidden();
     await page.click('#btnRetake');
@@ -66,7 +66,7 @@ test('重拍：更新後只換那一頁，位置和濾鏡不變；取消時維�
     await retake(page, NOTE, '重拍第 1 頁', '🖼️ 從相簿選');
     await crop(page);
     await expect(filter(page)).toHaveText('文件');
-    await expect(page.locator('#resultMarkupInfo')).toContainText('遮蓋和浮水印已經清除');
+    await expect(page.locator('#resultMarkupInfo')).toContainText('遮蓋已經清除');
     await page.goBack();
     await answerDialog(page, '還沒更新', '繼續編輯');
     await page.click('#quickAddBtn');
@@ -294,7 +294,7 @@ test('重新調整：另一張還沒保存時先確認；重新打開後的頁�
     await page.click('#pdfBadgeToggle');
     await thumb(page, 1).click();
     await expect(page.locator('#editPageBtn')).toBeHidden(); // 沒有原本的照片
-    await retake(page, CARD, '如果原本有遮蓋或浮水印');
+    await retake(page, CARD, '如果原本有遮蓋');
     await crop(page);
     await page.click('#quickAddBtn');
     await thumb(page, 1).click();
