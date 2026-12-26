@@ -235,8 +235,13 @@ export function initScannerApp() {
     let exportedFileName = '';
     let appendToExported = false; // 已經選了「接在上一份後面」，加入這一頁時不要再問
 
+    // 每一頁怎麼做出來的（照片、裁切範圍、濾鏡、遮蓋…），之後才能重新調整：頁面 → 來源。
+    // 只留在記憶體裡、不暫存，因為原本的照片沒有遮蓋
+    const pageSources = new Map();
+
     function setPages(pages) {
         state.pdfPages = pages;
+        [...pageSources.keys()].filter(page => !pages.includes(page)).forEach(page => pageSources.delete(page));
         pdfPageCount.textContent = pages.length;
         pdfBadgeToggle.setAttribute('aria-label', `多頁文件 ${pages.length} 頁`);
         updatePdfCartVisibility();
@@ -383,34 +388,60 @@ export function initScannerApp() {
         syncBackNavigation();
     }
 
+    const isPreviewOpen = () => pdfPreviewModal.style.display === 'block';
+
     // ---------- 放大檢視結果 ----------
-    // 放大到剛好放得下的 2.5 倍，用手指滑動查看；at 是點到的位置（0~1），放大後仍在畫面中間
+    // 放大到剛好放得下的 2.5 倍，用手指滑動查看；at 是點到的位置（0~1），放大後仍在畫面中間。
+    // 多頁預覽的縮圖很小，所以先顯示整頁，再點一下才放大
     const RESULT_ZOOM = 2.5;
+    const PAGE_VIEWER_MARGIN = 72; // 整頁顯示時，上下留給按鈕的高度
     const resultViewer = document.getElementById('resultViewer');
-    function openResultViewer(source, at) {
-        const image = document.getElementById('resultViewerImage');
-        const { naturalWidth, naturalHeight } = source;
-        image.src = source.src;
-        resultViewer.classList.remove('is-hidden');
+    const viewerImage = document.getElementById('resultViewerImage');
+    let viewerPage = null; // 正在看多頁文件的第幾頁（從 0 開始）；null = 目前的結果
+    let viewerZoomed = false;
+    function setViewerZoom(zoomed, at = { x: 0.5, y: 0.5 }) {
+        const { naturalWidth, naturalHeight } = viewerImage;
         const { clientWidth, clientHeight } = resultViewer;
-        const scale = Math.min(clientWidth / naturalWidth, clientHeight / naturalHeight) * RESULT_ZOOM;
+        const margin = viewerPage === null ? 0 : PAGE_VIEWER_MARGIN;
+        const fit = Math.min(clientWidth / naturalWidth, (clientHeight - margin * 2) / naturalHeight);
+        const scale = zoomed ? fit * RESULT_ZOOM : fit;
         const width = naturalWidth * scale, height = naturalHeight * scale;
-        image.style.width = `${width}px`;
-        image.style.height = `${height}px`;
-        resultViewer.scrollTo(at.x * width - clientWidth / 2, at.y * height - clientHeight / 2);
+        viewerZoomed = zoomed;
+        viewerImage.style.width = `${width}px`;
+        viewerImage.style.height = `${height}px`;
+        viewerImage.classList.toggle('is-fit', !zoomed);
+        resultViewer.scrollTo(at.x * width - resultViewer.clientWidth / 2, at.y * height - resultViewer.clientHeight / 2);
+    }
+    async function openResultViewer(src, at, page = null) {
+        viewerPage = page;
+        viewerImage.src = src;
+        viewerImage.alt = page === null ? '放大的裁切結果 (點一下關閉)' : `第 ${page + 1} 頁 (點一下放大或還原)`;
+        document.getElementById('pageViewerBar').classList.toggle('is-hidden', page === null);
+        if (page !== null) {
+            const canEdit = pageSources.has(src);
+            document.getElementById('editPageBtn').classList.toggle('is-hidden', !canEdit);
+            document.getElementById('pageViewerText').textContent = `第 ${page + 1}／${state.pdfPages.length} 頁`
+                + (canEdit ? '' : '：上次留下的頁面沒有保留原本的照片，要修改請刪除後重拍。');
+        }
+        resultViewer.classList.remove('is-hidden');
         syncBackNavigation();
+        await viewerImage.decode().catch(() => {});
+        if (isResultViewerOpen() && viewerImage.getAttribute('src') === src) setViewerZoom(page === null, at);
     }
     function closeResultViewer() {
         resultViewer.classList.add('is-hidden');
-        document.getElementById('resultViewerImage').removeAttribute('src');
+        viewerImage.removeAttribute('src');
         syncBackNavigation();
     }
+    window.addEventListener('resize', () => {
+        if (isResultViewerOpen() && viewerImage.naturalWidth) setViewerZoom(viewerZoomed);
+    });
     const isResultViewerOpen = () => !resultViewer.classList.contains('is-hidden');
 
     // 關閉最上層的面板；沒有打開的面板時回傳 false
     function closeTopPanel() {
-        if (pdfPreviewModal.style.display === 'block') setPreviewOpen(false);
-        else if (isResultViewerOpen()) closeResultViewer();
+        if (isResultViewerOpen()) closeResultViewer(); // 可能是從多頁預覽打開的，所以先關
+        else if (isPreviewOpen()) setPreviewOpen(false);
         else if (openSheet) setOpenSheet(null);
         else return false;
         return true;
@@ -418,7 +449,7 @@ export function initScannerApp() {
 
     function hasOpenPanel() {
         return markupEditor.isOpen()
-            || pdfPreviewModal.style.display === 'block'
+            || isPreviewOpen()
             || isResultViewerOpen()
             || !!openSheet;
     }
@@ -460,6 +491,7 @@ export function initScannerApp() {
             queue = { total: 0, waiting: [] };
             appendToExported = false;
         }
+        endPageEdit();
         resetFileNameForNextDocument();
         cleanResult = null; // 沒有遮蓋的版本不要留著
         exportImage.removeAttribute('src');
@@ -471,6 +503,120 @@ export function initScannerApp() {
         const { length } = queue.waiting;
         if (length) return window.confirm(`還有 ${length} 張選好的照片沒處理，返回首頁就要重新選取。要繼續嗎？`);
         return !pointsDirty || window.confirm('返回首頁會放棄這張照片和目前的調整。要繼續嗎？');
+    }
+
+    // ---------- 重新調整多頁文件的某一頁 ----------
+    // 用原本的照片和設定打開調整畫面，按「更新」才會換掉那一頁
+    let editingPage = null; // { index, page, source, isLoaded, previous }：previous 是打開前的濾鏡和比例
+
+    const getPageSource = () => ({
+        file: state.currentFile,
+        imageInfo: state.sourceImageInfo,
+        points: points.map(point => ({ ...point })),
+        ratio: aspectRatioSelect.value,
+        filters: appliedFilters,
+        original: cleanResult.original,
+        turns: resultTurns,
+        markup: resultMarkup
+    });
+
+    function editPage(index) {
+        const page = state.pdfPages[index], source = pageSources.get(page);
+        if (queue.waiting.length) return alert(`還有 ${queue.waiting.length} 張選好的照片沒處理，請先處理完，再重新調整。`);
+        if (hasUnsavedResult() && !window.confirm('目前這張還沒儲存、分享或加入多頁，重新調整別頁就沒了。要繼續嗎？')) return;
+        goHome();
+        editingPage = {
+            index, page, source, isLoaded: false,
+            previous: { filters: filterControls.getState(), ratio: aspectRatioSelect.value }
+        };
+        setImagePrepStatus(`正在開啟第 ${index + 1} 頁`, '正在準備原本的照片。');
+        state.currentFile = source.file;
+        state.sourceImageInfo = source.imageInfo;
+        setImageSourceFromFile(source.file); // 載入後由 showEditingPage() 接手
+    }
+
+    async function showEditingPage(isStale) {
+        const { source } = editingPage;
+        editingPage.isLoaded = true;
+        points = source.points.map(point => ({ ...point }));
+        pointsHistory = [];
+        historyIndex = -1;
+        savePointsState();
+        allowDeferredAutoDetect = pendingOpenCvAutoDetect = false;
+        setDetectionFailed(false);
+        selectHandle();
+        resetTransform();
+        drawCanvas();
+        updateSourceQualityNotice();
+        state.imageQualityIssues = analyzeImageQuality();
+        aspectRatioSelect.value = source.ratio;
+        filterControls.setState(source.filters);
+        appliedFilters = source.filters;
+        try {
+            const result = await renderResult(source.original, source.turns, source.markup);
+            if (isStale()) return;
+            showResult(result);
+            resultSaved = true; // 還沒有修改
+            updateMarkupInfo();
+            hideImagePrepStatus();
+            showView('result');
+            updateQualityCheckNotice();
+            updateProcessButtonState();
+        } catch (err) {
+            if (!isStale()) failPageEdit(err);
+        }
+    }
+
+    function failPageEdit(err) {
+        console.error('無法重新調整', err);
+        const { index } = editingPage;
+        alert('原本的照片讀不到了，沒辦法重新調整。這一頁還在，要修改請刪除後重拍。');
+        goHome();
+        showPageInPreview(index);
+    }
+
+    // 下一頁要沿用的濾鏡不受影響；調整的就是最後一頁時，才接著用新的
+    function endPageEdit({ keepSettings = false } = {}) {
+        if (!editingPage) return;
+        const { previous } = editingPage;
+        editingPage = null;
+        if (keepSettings) return;
+        filterControls.setState(previous.filters);
+        aspectRatioSelect.value = previous.ratio;
+        updateRatioLabel();
+    }
+
+    // 使用者選擇留下時回傳 false
+    function cancelPageEdit() {
+        const isChanged = !resultSaved || (pointsDirty && currentView() === 'editor');
+        if (isChanged && !window.confirm('這一頁的修改還沒更新，返回就會放棄，頁面維持原樣。要繼續嗎？')) return false;
+        const { index } = editingPage;
+        goHome();
+        showPageInPreview(index);
+        return true;
+    }
+
+    function updateEditedPage(dataUrl) {
+        const { index, page } = editingPage;
+        const source = getPageSource();
+        const at = state.pdfPages[index] === page ? index : state.pdfPages.indexOf(page);
+        endPageEdit({ keepSettings: at === state.pdfPages.length - 1 });
+        resultSaved = true;
+        goHome();
+        if (dataUrl !== page) {
+            pagesExported = false; // 內容變了，要重新匯出
+            pageSources.set(dataUrl, source);
+            setPages(state.pdfPages.map((old, i) => (i === at ? dataUrl : old)));
+        }
+        showPageInPreview(at);
+    }
+
+    // 頁數多時，捲到剛才那一頁；縮圖載入前不知道高度
+    async function showPageInPreview(index) {
+        setPreviewOpen(true);
+        const item = pdfPreviewGallery.children[index];
+        await Promise.all([...pdfPreviewGallery.querySelectorAll('img')].map(img => img.decode().catch(() => {})));
+        item?.scrollIntoView({ block: 'nearest' });
     }
 
     // ---------- 從相簿一次選好幾張 ----------
@@ -489,19 +635,24 @@ export function initScannerApp() {
     function updateQueueBar() {
         const view = currentView();
         const isCard = cardMode.isActive();
-        const position = isCard ? `證件${getSideName()}` : queue.total > 1 ? getQueuePosition() : '';
+        const position = isCard ? `證件${getSideName()}` : editingPage ? `第 ${editingPage.index + 1} 頁`
+            : queue.total > 1 ? getQueuePosition() : '';
         queueBar.classList.toggle('is-hidden', view !== 'editor' || !position);
-        btnSkipPhoto.classList.toggle('is-hidden', isCard);
+        btnSkipPhoto.classList.toggle('is-hidden', isCard || !!editingPage);
+        btnRetake.textContent = editingPage ? '取消' : '換照片';
+        btnRetake.title = editingPage ? '不修改，回到多頁預覽' : '回到首頁選另一張照片';
         document.getElementById('queueText').textContent = `${isCard ? '🪪' : '🖼️'} ${position}`;
         for (const [id, title] of [['resultTitle', '調整'], ['exportTitle', '匯出']]) {
             document.getElementById(id).textContent = position ? `${title} · ${position}` : title;
         }
         addToPdfLabel.textContent = queue.waiting.length ? '加入多頁，接著下一張' : defaultAddLabel;
         // 正在累積多頁時，調整好就能直接加入，不用每一頁都經過匯出畫面
-        const isCollecting = queue.total > 1 || isAddingToDocument();
+        const isCollecting = !!editingPage || queue.total > 1 || isAddingToDocument();
         quickAddBtn.classList.toggle('is-hidden', isCard || !isCollecting);
-        quickAddBtn.textContent = queue.waiting.length ? '加入，接著下一張' : `加入第 ${state.pdfPages.length + 1} 頁`;
-        toExportBtn.classList.toggle('is-hidden', isCard);
+        quickAddBtn.textContent = editingPage ? `✓ 更新${position}`
+            : queue.waiting.length ? '加入，接著下一張' : `加入第 ${state.pdfPages.length + 1} 頁`;
+        toExportBtn.classList.toggle('is-hidden', isCard || !!editingPage);
+        document.getElementById('cancelEditBtn').classList.toggle('is-hidden', !editingPage);
         toExportBtn.classList.toggle('button-primary', !isCollecting);
         toExportBtn.classList.toggle('button-muted', isCollecting);
         toExportBtn.textContent = isCollecting ? '單獨匯出' : '下一步：匯出 →';
@@ -513,6 +664,7 @@ export function initScannerApp() {
     }
 
     async function openPhotos(files) {
+        endPageEdit();
         if (cardMode.isActive()) {
             const count = cardMode.getOpenCount();
             if (!count) return showToast('正反面都有了，要換的話請按「重拍」');
@@ -649,10 +801,12 @@ export function initScannerApp() {
     }
 
     const syncBackNavigation = createBackNavigation({
-        getDepth: () => VIEWS.indexOf(currentView()) + (cardMode.isActive() ? 1 : 0) + (hasOpenPanel() ? 1 : 0),
+        getDepth: () => VIEWS.indexOf(currentView()) + (cardMode.isActive() ? 1 : 0) + (editingPage ? 1 : 0)
+            + (hasOpenPanel() ? 1 : 0) + (isPreviewOpen() && isResultViewerOpen() ? 1 : 0),
         goBack: () => {
             if (markupEditor.isOpen()) return markupEditor.requestClose();
             if (closeTopPanel()) return true;
+            if (editingPage) return cancelPageEdit(); // 從多頁預覽來的，直接回到預覽
             if (currentView() === 'export') {
                 showView('result');
                 return true;
@@ -1317,6 +1471,7 @@ export function initScannerApp() {
         canvas.height = imageObj.height;
         hideMagnifier();
         pointsDirty = false;
+        if (editingPage && !editingPage.isLoaded) return showEditingPage(isStale);
         showView('editor');
         hideImagePrepStatus();
 
@@ -1368,6 +1523,7 @@ export function initScannerApp() {
     imageObj.onerror = () => {
         hideImagePrepStatus();
         hideImageAnalysisStatus();
+        if (editingPage && !editingPage.isLoaded) return failPageEdit('圖片載入失敗');
         alert('圖片載入失敗，請重新選取照片。');
         if (cardMode.isActive()) goHome();
         else if (queue.total > 1) finishPhoto();
@@ -2406,10 +2562,12 @@ export function initScannerApp() {
     // 處理加入多頁文件邏輯
     [addToPdfBtn, quickAddBtn].forEach(btn => btn.addEventListener('click', async () => {
         const dataUrl = getResultDataUrl();
+        if (dataUrl && editingPage) return updateEditedPage(dataUrl);
         // 這時也可能已經匯出過多頁文件，所以加入前也要確認是不是同一份
         if (!dataUrl || !await chooseDocumentForNextPage()) return;
 
         pagesExported = false;
+        pageSources.set(dataUrl, getPageSource());
         setPages([...state.pdfPages, dataUrl]);
         showToast(`已加入第 ${state.pdfPages.length} 頁`);
         resultSaved = true;
@@ -2572,9 +2730,16 @@ export function initScannerApp() {
 
                 const img = document.createElement('img');
                 img.src = dataUrl;
-                img.alt = `第 ${index + 1} 頁`;
-                img.style.width = '100%';
-                img.style.display = 'block';
+                img.alt = `放大第 ${index + 1} 頁`;
+                img.className = 'pdf-page-image';
+                img.tabIndex = 0;
+                img.setAttribute('role', 'button');
+                img.addEventListener('click', () => openResultViewer(dataUrl, undefined, index));
+                img.addEventListener('keydown', (e) => {
+                    if (e.key !== 'Enter' && e.key !== ' ') return;
+                    e.preventDefault();
+                    img.click();
+                });
 
                 const pageNum = document.createElement('div');
                 pageNum.style.display = 'flex';
@@ -2671,17 +2836,24 @@ export function initScannerApp() {
 
     // 處理重拍/退回首頁邏輯
     btnRetake.addEventListener('click', () => {
-        if (confirmLeaveEditor()) goHome();
+        if (editingPage) cancelPageEdit();
+        else if (confirmLeaveEditor()) goHome();
     });
 
     // 點結果圖放大檢視文字細節，再點一下關閉
     for (const id of ['resultImage', 'exportImage']) {
         document.getElementById(id).addEventListener('click', ({ currentTarget, clientX, clientY }) => {
             const rect = currentTarget.getBoundingClientRect();
-            openResultViewer(currentTarget, { x: (clientX - rect.left) / rect.width, y: (clientY - rect.top) / rect.height });
+            openResultViewer(currentTarget.src, { x: (clientX - rect.left) / rect.width, y: (clientY - rect.top) / rect.height });
         });
     }
-    document.getElementById('resultViewerImage').addEventListener('click', closeResultViewer);
+    viewerImage.addEventListener('click', ({ clientX, clientY }) => {
+        if (viewerPage === null) return closeResultViewer();
+        const rect = viewerImage.getBoundingClientRect();
+        setViewerZoom(!viewerZoomed, { x: (clientX - rect.left) / rect.width, y: (clientY - rect.top) / rect.height });
+    });
+    document.getElementById('editPageBtn').addEventListener('click', () => editPage(viewerPage));
+    document.getElementById('cancelEditBtn').addEventListener('click', cancelPageEdit);
     document.getElementById('resultViewerClose').addEventListener('click', closeResultViewer);
 
     // 匯出畫面「下一張」：回到首頁繼續掃描下一份文件；若尚未保存則先確認

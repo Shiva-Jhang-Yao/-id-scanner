@@ -719,7 +719,8 @@ body.canvas-pointer-active #detectionAlgo {
     margin: auto; /* 比畫面小的方向置中 */
     cursor: zoom-out;
 }
-.result-viewer button {
+.result-viewer img.is-fit { cursor: zoom-in; }
+#resultViewerClose {
     position: fixed;
     top: calc(12px + env(safe-area-inset-top));
     right: calc(12px + env(safe-area-inset-right));
@@ -729,6 +730,25 @@ body.canvas-pointer-active #detectionAlgo {
     padding: 8px 16px;
     background: rgba(0, 0, 0, 0.75);
     border: 1px solid rgba(255, 255, 255, 0.6);
+}
+.viewer-bar {
+    position: fixed;
+    inset: auto 0 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px calc(12px + env(safe-area-inset-right)) calc(10px + env(safe-area-inset-bottom)) calc(12px + env(safe-area-inset-left));
+    background: rgba(0, 0, 0, 0.75);
+    color: #fff;
+}
+.viewer-bar.is-hidden,
+.viewer-bar .is-hidden { display: none; }
+.viewer-bar button {
+    width: auto;
+    min-height: 48px;
+    margin: 0;
+    padding: 8px 20px;
 }
 .result-picture {
     position: relative;
@@ -978,6 +998,15 @@ body.export-active .snap-toast { bottom: calc(240px + env(safe-area-inset-bottom
     gap: 8px;
 }
 .choice-buttons button { min-height: 48px; }
+.pdf-page-image {
+    display: block;
+    width: 100%;
+    cursor: zoom-in;
+}
+.pdf-page-image:focus-visible {
+    outline: 3px solid var(--color-accent-text);
+    outline-offset: -3px;
+}
 .pdf-delete-btn {
     isolation: isolate;
     position: absolute;
@@ -1155,6 +1184,11 @@ body.markup-open { overflow: hidden; }
         grid-row: 1 / span 8;
         height: calc(100vh - 44px);
         height: calc(100dvh - 44px);
+    }
+    /* 上面有「第幾張」時，照片讓出那一排的高度 */
+    .queue-bar:not(.is-hidden) ~ #editorCard > .canvas-container {
+        height: calc(100vh - 96px);
+        height: calc(100dvh - 96px);
     }
     /* 首頁：拍照放左邊，其他放右邊 */
     #uploadCard:not(.is-hidden) {

@@ -80,7 +80,7 @@
             <div class="privacy-note">🔒 全程在你的手機處理，照片不會上傳任何伺服器</div>
         </div>
         <div class="version-badge">
-            v2.19.0
+            v2.20.0
         </div>
     </div>
 
@@ -324,6 +324,8 @@
             </button>
         </div>
         <div class="next-bar">
+            <!-- 重新調整多頁文件的某一頁 -->
+            <button id="cancelEditBtn" class="result-action button-muted is-hidden" type="button">取消</button>
             <button id="quickAddBtn" class="result-action button-primary" type="button"></button>
             <button id="toExportBtn" class="result-action button-primary" type="button"></button>
             <!-- 證件正反面模式：這一面好了 -->
@@ -593,6 +595,11 @@
     <div id="resultViewer" class="result-viewer is-hidden" role="dialog" aria-modal="true" aria-label="放大檢視">
         <img id="resultViewerImage" alt="放大的裁切結果 (點一下關閉)">
         <button id="resultViewerClose" type="button">✕ 關閉</button>
+        <!-- 從多頁預覽打開時才有 -->
+        <div id="pageViewerBar" class="viewer-bar is-hidden">
+            <span id="pageViewerText"></span>
+            <button id="editPageBtn" class="button-primary" type="button">✎ 重新調整</button>
+        </div>
     </div>
 
     <!-- 供 OpenCV.js 進行背景運算的隱藏畫布 -->
