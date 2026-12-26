@@ -69,6 +69,101 @@
         }
     }
 
+    // ---------- 文件（純黑白） ----------
+
+    // 紙張空白處的雜訊（標準差）：把影像分成小塊，取比較平坦的那幾塊，字和圖案才不會算進去
+    function estimatePaperNoise({ data, cols, rows }) {
+        const size = 16, grid = 40, deviations = [];
+        if (cols < size || rows < size) return 0;
+        for (let gy = 0; gy < grid; gy++) {
+            for (let gx = 0; gx < grid; gx++) {
+                const x0 = Math.floor((cols - size) * gx / (grid - 1)), y0 = Math.floor((rows - size) * gy / (grid - 1));
+                let sum = 0, squares = 0;
+                for (let y = y0; y < y0 + size; y++) {
+                    for (let x = x0; x < x0 + size; x++) {
+                        const value = data[y * cols + x];
+                        sum += value;
+                        squares += value * value;
+                    }
+                }
+                const count = size * size;
+                deviations.push(Math.sqrt(Math.max(0, squares / count - (sum / count) ** 2)));
+            }
+        }
+        return deviations.sort((a, b) => a - b)[Math.floor(deviations.length * 0.25)];
+    }
+
+    // 清掉零星的小黑點；標點和筆畫比較大，不受影響
+    function removeSpecks(cv, mat, maxArea) {
+        const ink = new cv.Mat(), labels = new cv.Mat(), stats = new cv.Mat(), centroids = new cv.Mat();
+        try {
+            cv.bitwise_not(mat, ink);
+            const count = cv.connectedComponentsWithStats(ink, labels, stats, centroids, 8, cv.CV_32S);
+            const isSpeck = new Uint8Array(count);
+            for (let i = 1; i < count; i++) isSpeck[i] = stats.data32S[i * stats.cols + cv.CC_STAT_AREA] <= maxArea ? 1 : 0;
+            const pixels = mat.data, ids = labels.data32S;
+            for (let i = 0; i < ids.length; i++) if (isSpeck[ids[i]]) pixels[i] = 255;
+        } finally {
+            [ink, labels, stats, centroids].forEach(resource => resource.delete());
+        }
+    }
+
+    const BASE_OFFSET = 8;     // 比周圍暗這麼多才算是字
+    const CLEAN_NOISE = 1.5;   // 雜訊比這小就不用處理，保留最銳利的筆畫
+
+    // 轉成純黑白，光線不均也可以。直接修改傳入的灰階 Mat。
+    // 光線不足的照片有雜訊，直接轉換會讓白底佈滿黑點，所以依雜訊的程度先柔化、提高門檻，最後清掉剩下的小點
+    function binarize(cv, gray) {
+        const shortSide = Math.min(gray.cols, gray.rows);
+        const block = Math.min(51, Math.max(15, Math.floor(shortSide / 30)) | 1); // 必須為奇數
+        let offset = BASE_OFFSET;
+        const noise = estimatePaperNoise(gray), isNoisy = noise > CLEAN_NOISE;
+        if (isNoisy) {
+            const sigma = Math.min(1, Math.max(0.6, noise / 8)); // 柔化太多，筆畫會變粗、小字會黏在一起
+            cv.GaussianBlur(gray, gray, new cv.Size(0, 0), sigma, sigma);
+            offset = Math.min(24, Math.max(BASE_OFFSET + 2, estimatePaperNoise(gray) * 3.5));
+        }
+        cv.adaptiveThreshold(gray, gray, 255, cv.ADAPTIVE_THRESH_GAUSSIAN_C, cv.THRESH_BINARY, block, offset);
+        if (isNoisy) removeSpecks(cv, gray, Math.max(2, Math.round((shortSide / 700) ** 2)));
+    }
+
+    // 純黑白的影像存成 1 位元的 PNG：比 JPG 小很多，而且筆畫邊緣不會有雜點。
+    // rgba：每個像素 4 個位元組。瀏覽器不支援壓縮時回傳 null，由呼叫端改存 JPG
+    async function encodeBlackWhitePng(rgba, width, height) {
+        if (typeof CompressionStream === 'undefined') return null;
+        const stride = Math.ceil(width / 8) + 1; // 每一列前面多 1 個位元組，表示不使用濾波
+        const raw = new Uint8Array(stride * height);
+        for (let y = 0, pixel = 0; y < height; y++) {
+            const start = y * stride + 1;
+            for (let x = 0; x < width; x++, pixel += 4) {
+                if (rgba[pixel] > 127) raw[start + (x >> 3)] |= 0x80 >> (x & 7);
+            }
+        }
+        const packed = new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new CompressionStream('deflate'))).arrayBuffer());
+        const header = new DataView(new ArrayBuffer(13));
+        header.setUint32(0, width);
+        header.setUint32(4, height);
+        header.setUint8(8, 1); // 1 位元灰階
+        return new Blob([
+            new Uint8Array([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]),
+            pngChunk('IHDR', new Uint8Array(header.buffer)), pngChunk('IDAT', packed), pngChunk('IEND', new Uint8Array(0))
+        ], { type: 'image/png' });
+    }
+
+    function pngChunk(type, data) {
+        const chunk = new Uint8Array(data.length + 12), view = new DataView(chunk.buffer);
+        view.setUint32(0, data.length);
+        for (let i = 0; i < 4; i++) chunk[4 + i] = type.charCodeAt(i);
+        chunk.set(data, 8);
+        let crc = 0xFFFFFFFF;
+        for (let i = 4; i < data.length + 8; i++) {
+            crc ^= chunk[i];
+            for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ (crc & 1 ? 0xEDB88320 : 0);
+        }
+        view.setUint32(data.length + 8, ~crc >>> 0);
+        return chunk;
+    }
+
     // ---------- 圓角補白 ----------
 
     const ARC_ANGLES = [22, 33, 45, 57, 68].map(deg => deg * Math.PI / 180);
@@ -312,5 +407,7 @@
         }
     }
 
-    globalThis.imageFilters = { whiteBalance, removeShadow, findRoundedCorners, fillRoundedCorners, removeEdgeLines };
+    globalThis.imageFilters = {
+        whiteBalance, removeShadow, binarize, encodeBlackWhitePng, findRoundedCorners, fillRoundedCorners, removeEdgeLines
+    };
 })();

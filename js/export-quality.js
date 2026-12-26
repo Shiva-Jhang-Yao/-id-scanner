@@ -17,9 +17,10 @@ export function getExportSize(width, height, maxSide) {
     return { width: Math.round(width * scale), height: Math.round(height * scale) };
 }
 
-// 回傳 data URL
-export async function compressImage(dataUrl, name) {
-    const options = QUALITIES[name];
+// 回傳 data URL。「文件」濾鏡的結果是 PNG，要存成 JPG 檔時用 asJpeg 轉換
+export async function compressImage(dataUrl, name, { asJpeg = false } = {}) {
+    const mustConvert = asJpeg && !dataUrl.startsWith('data:image/jpeg');
+    const options = QUALITIES[name] || (mustConvert ? { maxSide: Infinity, quality: 0.95 } : null);
     if (!options) return dataUrl;
     const image = await loadImageFromDataUrl(dataUrl);
     const canvas = document.createElement('canvas');
@@ -29,7 +30,7 @@ export async function compressImage(dataUrl, name) {
     ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
     const result = canvas.toDataURL('image/jpeg', options.quality);
     canvas.width = canvas.height = 0; // 立刻釋放記憶體，頁數多時才不會不夠用
-    return result.startsWith('data:image/jpeg') && result.length < dataUrl.length ? result : dataUrl;
+    return result.startsWith('data:image/jpeg') && (mustConvert || result.length < dataUrl.length) ? result : dataUrl;
 }
 
 // 一張一張處理，避免同時解開很多張大圖

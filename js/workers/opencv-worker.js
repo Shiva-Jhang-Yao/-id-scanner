@@ -242,19 +242,16 @@ async function processImage(payload) {
         if (filters.grayscale || filters.binarize) {
             grayMat = new cv.Mat();
             cv.cvtColor(finalResult, grayMat, cv.COLOR_RGBA2GRAY, 0);
-            if (filters.binarize) {
-                const shortSide = Math.min(grayMat.cols, grayMat.rows);
-                let block = Math.max(15, Math.floor(shortSide / 30));
-                if (block % 2 === 0) block += 1;
-                block = Math.min(block, 51);
-                cv.adaptiveThreshold(grayMat, grayMat, 255,
-                    cv.ADAPTIVE_THRESH_GAUSSIAN_C, cv.THRESH_BINARY, block, 8);
-            }
+            if (filters.binarize) imageFilters.binarize(cv, grayMat);
             cv.cvtColor(grayMat, finalResult, cv.COLOR_GRAY2RGBA, 0);
         }
 
         // -------- Step 8: 圓角補白、輸出 --------
         if (cornerRadii) imageFilters.fillRoundedCorners(finalResult, cornerRadii);
+        if (filters.binarize) {
+            const blob = await imageFilters.encodeBlackWhitePng(finalResult.data, finalResult.cols, finalResult.rows);
+            if (blob) return { blob, width: finalResult.cols, height: finalResult.rows };
+        }
         // 直接把 finalResult.data 包成 ImageData 再放到 OffscreenCanvas
         const outW = finalResult.cols;
         const outH = finalResult.rows;

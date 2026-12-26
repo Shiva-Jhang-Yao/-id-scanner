@@ -69,6 +69,23 @@ export function fillBoxes(ctx, boxes) {
     }
 }
 
+// source 是純黑白的 PNG、改完也還是純黑白時，維持小很多的 PNG；其他情況輸出 JPG
+async function canvasToImage(canvas, source) {
+    if (source.src.startsWith('data:image/png')) {
+        const { data } = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
+        const png = isBlackWhite(data) && await globalThis.imageFilters.encodeBlackWhitePng(data, canvas.width, canvas.height);
+        if (png) return png;
+    }
+    return canvasToJpeg(canvas);
+}
+
+function isBlackWhite(rgba) {
+    for (let i = 0; i < rgba.length; i += 4) {
+        if ((rgba[i] !== 0 && rgba[i] !== 255) || rgba[i + 1] !== rgba[i] || rgba[i + 2] !== rgba[i]) return false;
+    }
+    return true;
+}
+
 function canvasToJpeg(canvas) {
     return new Promise((resolve, reject) => {
         canvas.toBlob(blob => (blob ? resolve(blob) : reject(new Error('無法輸出圖片'))), 'image/jpeg', 0.95);
@@ -81,7 +98,7 @@ export function rotateMarkup({ boxes, watermark }, height) {
     return { boxes: boxes.map(({ x, y, w, h }) => ({ x: height - y - h, y: x, w: h, h: w })), watermark };
 }
 
-// 把影像順時針轉 turns 次 90 度，輸出新的 JPG
+// 把影像順時針轉 turns 次 90 度，輸出新的圖片
 export function rotateImage(image, turns) {
     const { naturalWidth, naturalHeight } = image;
     const canvas = document.createElement('canvas');
@@ -91,10 +108,10 @@ export function rotateImage(image, turns) {
     ctx.translate(canvas.width / 2, canvas.height / 2);
     ctx.rotate(turns * Math.PI / 2);
     ctx.drawImage(image, -naturalWidth / 2, -naturalHeight / 2);
-    return canvasToJpeg(canvas);
+    return canvasToImage(canvas, image);
 }
 
-// 輸出新的 JPG。遮蓋處的像素直接改成黑色，原本的內容不會留在檔案裡
+// 輸出新的圖片。遮蓋處的像素直接改成黑色，原本的內容不會留在檔案裡
 export function renderMarkup(image, markup) {
     const canvas = document.createElement('canvas');
     canvas.width = image.naturalWidth;
@@ -104,5 +121,5 @@ export function renderMarkup(image, markup) {
     ctx.drawImage(image, 0, 0);
     drawWatermark(ctx, canvas.width, canvas.height, markup.watermark);
     fillBoxes(ctx, markup.boxes); // 最後才塗黑，確保完全不透明
-    return canvasToJpeg(canvas);
+    return canvasToImage(canvas, image);
 }

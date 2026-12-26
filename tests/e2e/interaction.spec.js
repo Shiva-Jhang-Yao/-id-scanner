@@ -212,7 +212,7 @@ for (const [width, height] of [[320, 568], [412, 760], [740, 340]]) {
         await waitForEngine(page);
         await page.click('#pdfBadgeToggle');
         await page.locator('.pdf-page-image').nth(0).click();
-        await expect(page.locator('#pageViewerNote')).toBeVisible();
+        await expect(page.locator('#retakePageBtn')).toBeVisible();
         expect(await inBar()).toBe(true);
     });
 }

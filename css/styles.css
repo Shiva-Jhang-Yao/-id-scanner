@@ -765,15 +765,14 @@ body.canvas-pointer-active #detectionAlgo {
 }
 .viewer-bar .viewer-nav:disabled { opacity: 0.35; }
 #pageViewerText { white-space: nowrap; }
-#editPageBtn,
-#pageViewerNote { margin-left: auto; }
-.viewer-bar #editPageBtn {
-    padding: 8px 14px;
+#retakePageBtn { margin-left: auto; }
+.viewer-bar .viewer-action {
+    padding: 8px 12px;
     white-space: nowrap;
 }
-#pageViewerNote {
-    font-size: 0.8rem;
-    line-height: 1.4;
+@media (max-width: 360px) {
+    .viewer-bar { gap: 6px; padding-left: calc(8px + env(safe-area-inset-left)); padding-right: calc(8px + env(safe-area-inset-right)); }
+    .viewer-bar .viewer-action { padding: 8px; }
 }
 .result-picture {
     position: relative;
@@ -1078,6 +1077,21 @@ body.preview-open #appToast { bottom: calc(16px + env(safe-area-inset-bottom)); 
     opacity: 0.25;
     cursor: default;
 }
+.pdf-add-page {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-height: 120px;
+    margin: 0;
+    padding: 8px;
+    border: 2px dashed var(--color-accent-text);
+    border-radius: 8px;
+    background: transparent;
+    color: var(--color-accent-text);
+    font-weight: bold;
+}
+.pdf-add-page span { font-size: 1.6rem; line-height: 1.2; }
 .modal-empty {
     display: none;
     text-align: center;
