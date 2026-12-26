@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { createPhoto, crop, openApp, toExport, watchPage } from './helpers.js';
+import { createPhoto, crop, findLayoutProblems, openApp, toExport, watchPage } from './helpers.js';
 
 // 長寬比不同的照片，從裁切結果就看得出是哪一張
 const SIZES = { a: [1000, 631], b: [1000, 500], c: [800, 800] };
@@ -63,6 +63,13 @@ test('相簿多選：一張接一張處理，全部完成後顯示多頁預覽',
     await expect(page.locator('#pdfPreviewModal')).toBeHidden();
     await expect(page.locator('#uploadCard')).toBeVisible();
     expect(errors).toEqual([]);
+});
+
+test('相簿多選：手機橫放時，裁切畫面不用捲動', async ({ page }) => {
+    await page.setViewportSize({ width: 740, height: 340 });
+    await selectPhotos(page, ['a', 'b']);
+    await waitForPhoto(page, '第 1／2 張');
+    expect(await findLayoutProblems(page)).toEqual([]);
 });
 
 test('相簿多選：讀不到的檔案會說明並略過', async ({ page }) => {
