@@ -19,14 +19,39 @@ export function hideStatusPanel(panel) {
     panel.setAttribute('aria-hidden', 'true');
 }
 
-// 幾秒後自動消失的提示，不需要使用者回應
+// 幾秒後自動消失的提示，不需要使用者回應。action（選用）：{ label, onClick }，例如「復原」，會顯示久一點
 let toastTimer = null;
-export function showToast(message) {
+let toastHasAction = false;
+export function showToast(message, action = null) {
     const toast = document.getElementById('appToast');
-    toast.textContent = message;
+    const text = document.createElement('span');
+    text.className = 'snap-toast-text';
+    text.textContent = message;
+    toast.replaceChildren(text);
+    toastHasAction = !!action;
+    if (action) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'snap-toast-action';
+        button.textContent = action.label;
+        button.addEventListener('click', () => {
+            hideToast();
+            action.onClick();
+        });
+        toast.append(button);
+    }
     toast.classList.remove('is-hidden');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => toast.classList.add('is-hidden'), 3500);
+    toastTimer = setTimeout(hideToast, action ? 7000 : 3500);
+}
+function hideToast() {
+    clearTimeout(toastTimer);
+    toastHasAction = false;
+    document.getElementById('appToast').classList.add('is-hidden');
+}
+// 畫面或內容已經換了，提示上的按鈕不再適用
+export function dismissToastAction() {
+    if (toastHasAction) hideToast();
 }
 
 // 讓使用者從幾個明確的選項挑一個（confirm 只有「確定 / 取消」，意思容易弄錯）。

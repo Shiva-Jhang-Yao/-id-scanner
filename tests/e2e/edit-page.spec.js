@@ -31,7 +31,7 @@ test('多頁預覽：點縮圖先看整頁，再點一下放大，返回鍵一�
     await page.click('#pdfBadgeToggle');
     await thumb(page, 1).click();
     const viewer = page.locator('#resultViewer'), image = page.locator('#resultViewerImage');
-    await expect(page.locator('#pageViewerText')).toHaveText('第 1／1 頁');
+    await expect(page.locator('#pageViewerText')).toHaveText('1／1 頁');
     await expect(image).toHaveClass('is-fit');
     const fit = await image.boundingBox();
     const { width, height } = page.viewportSize();
@@ -176,7 +176,7 @@ test('重新調整：另一張還沒保存時先確認；重新打開後的頁�
     await waitForEngine(page);
     await page.click('#pdfBadgeToggle');
     await thumb(page, 1).click();
-    await expect(page.locator('#pageViewerText')).toContainText('沒有保留原本的照片');
+    await expect(page.locator('#pageViewerNote')).toContainText('沒有原本的照片');
     await expect(page.locator('#editPageBtn')).toBeHidden();
     expect(errors).toEqual([]);
 });

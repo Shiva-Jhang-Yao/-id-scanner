@@ -80,7 +80,7 @@
             <div class="privacy-note">🔒 全程在你的手機處理，照片不會上傳任何伺服器</div>
         </div>
         <div class="version-badge">
-            v2.20.1
+            v2.21.0
         </div>
     </div>
 
@@ -587,7 +587,10 @@
         <button id="resultViewerClose" type="button">✕ 關閉</button>
         <!-- 從多頁預覽打開時才有 -->
         <div id="pageViewerBar" class="viewer-bar is-hidden">
-            <span id="pageViewerText"></span>
+            <button id="viewerPrevBtn" class="viewer-nav" type="button" aria-label="上一頁">◀</button>
+            <span id="pageViewerText" role="status"></span>
+            <button id="viewerNextBtn" class="viewer-nav" type="button" aria-label="下一頁">▶</button>
+            <span id="pageViewerNote">沒有原本的照片，要修改請重拍</span>
             <button id="editPageBtn" class="button-primary" type="button">✎ 重新調整</button>
         </div>
     </div>
