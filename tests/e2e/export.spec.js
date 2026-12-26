@@ -13,6 +13,12 @@ test('檔名：預設名稱與自訂名稱', async ({ page }) => {
     expect((await download(page, () => saveAs(page, 'pdf'))).suggestedFilename()).toBe(`身分證_${DATE}.pdf`);
 });
 
+test('檔名：只是一般的文字欄位，沒有下拉選單', async ({ page }) => {
+    for (const id of ['resultFileName', 'pagesFileName', 'cardFileName']) {
+        await expect(page.locator(`#${id}`)).not.toHaveAttribute('list');
+    }
+});
+
 test('檔名：掃描反面時沿用，換一份文件時清空', async ({ page }) => {
     watchPage(page);
     await scan(page);
