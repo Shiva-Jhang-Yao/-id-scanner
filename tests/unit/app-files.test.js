@@ -31,3 +31,8 @@ test('所有程式與樣式都在離線快取清單裡', () => {
 test('網頁不引用第三方網站的程式或樣式', () => {
     assert.doesNotMatch(read('index.html'), /<(?:script|link)[^>]+(?:src|href)="(?:https?:)?\/\//);
 });
+
+test('提示和確認都用 App 自己的視窗', () => {
+    const files = readdirSync(path.join(ROOT, 'js')).filter(file => file.endsWith('.js') && file !== 'ui.js'); // ui.js 裡的是給舊瀏覽器用的
+    assert.deepEqual(files.filter(file => /(?<![\w.])(?:window\.)?(?:alert|confirm|prompt)\(/.test(read(`js/${file}`))), []);
+});

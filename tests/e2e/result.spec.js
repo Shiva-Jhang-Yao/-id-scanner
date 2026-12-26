@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { addPage, applyMarkup, CARD, crop, download, dragOnMarkup, openApp, readRegion, resultSrc, saveAs, scan, toExport, watchPage } from './helpers.js';
+import { answerDialog, addPage, applyMarkup, CARD, crop, download, dragOnMarkup, openApp, readRegion, resultSrc, saveAs, scan, toExport, watchPage } from './helpers.js';
 
 const useFilter = (page, name) => page.click(`[data-filter="${name}"]`);
 async function changeResult(page, action) {
@@ -177,6 +177,7 @@ test('濾鏡：同一份多頁文件自動沿用，換一份就重置', async ({
     await expect(activeFilter(page)).toHaveText('原色');
     await toExport(page);
     await page.click('#btnNextScan');
+    await answerDialog(page, '還沒儲存、分享或加入多頁', '放棄這張');
     await scan(page);
     await expect(activeFilter(page)).toHaveText('原色');
 });

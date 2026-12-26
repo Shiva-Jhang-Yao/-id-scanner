@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { createPhoto, crop, findLayoutProblems, openApp, toExport, watchPage } from './helpers.js';
+import { answerDialog, createPhoto, crop, findLayoutProblems, openApp, toExport, watchPage } from './helpers.js';
 
 // 長寬比不同的照片，從裁切結果就看得出是哪一張
 const SIZES = { a: [1000, 631], b: [1000, 500], c: [800, 800] };
@@ -77,30 +77,26 @@ test('相簿多選：讀不到的檔案會說明並略過', async ({ page }) => 
     await selectPhotos(page, ['a', '壞檔', 'c', '壞檔']);
     await waitForPhoto(page, '第 1／4 張');
     await page.click('#btnSkipPhoto');
+    await answerDialog(page, '第 2／4 張無法讀取', '知道了');
     await waitForPhoto(page, '第 3／4 張');
     await page.click('#btnSkipPhoto');
+    await answerDialog(page, '第 4／4 張無法讀取', '知道了');
     await expect(page.locator('#uploadCard')).toBeVisible();
     await expect(page.locator('#btnGallery')).toBeEnabled();
     await expect(page.locator('#queueBar')).toBeHidden();
-    await expect.poll(() => dialogs.length).toBe(2);
-    expect(dialogs[0]).toContain('第 2／4 張無法讀取');
-    expect(dialogs[1]).toContain('第 4／4 張無法讀取');
+    expect(dialogs).toEqual([]);
 });
 
 test('相簿多選：還有照片沒處理時，回首頁前先確認', async ({ page }) => {
     await selectPhotos(page, ['a', 'b']);
     await waitForPhoto(page, '第 1／2 張');
     for (const leave of [() => page.click('#btnRetake'), () => page.goBack()]) {
-        const asked = page.waitForEvent('dialog').then(async (dialog) => {
-            await dialog.dismiss();
-            return dialog.message();
-        });
         await leave();
-        expect(await asked).toContain('還有 1 張');
+        await answerDialog(page, '還有 1 張', '繼續處理');
         await expect(page.locator('#editorCard')).toBeVisible();
     }
-    page.once('dialog', dialog => dialog.accept());
     await page.click('#btnRetake');
+    await answerDialog(page, '還有 1 張', '放棄，回首頁');
     await expect(page.locator('#uploadCard')).toBeVisible();
     await expect(page.locator('#queueBar')).toBeHidden();
 });

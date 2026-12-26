@@ -55,13 +55,13 @@ export function dismissToastAction() {
 }
 
 // 讓使用者從幾個明確的選項挑一個（confirm 只有「確定 / 取消」，意思容易弄錯）。
-// choices: [{ value, label }]，第一個是主要按鈕。取消或關閉時回傳 null；canCancel 為 false 時不顯示取消按鈕
+// choices: [{ value, label, isDanger }]，第一個是主要按鈕，isDanger 會丟掉東西。取消或關閉時回傳 null；canCancel 為 false 時不顯示取消按鈕
 let closeOpenChoice = null;
 export function askChoice(message, choices, { canCancel = true } = {}) {
     const dialog = document.getElementById('choiceDialog');
     if (!dialog.showModal) { // 舊瀏覽器
-        return Promise.resolve(window.confirm(`${message}\n\n確定：${choices[0].label}\n取消：${choices[1].label}`)
-            ? choices[0].value : choices[1].value);
+        return Promise.resolve(window.confirm(`${message}\n\n確定：${choices[0].label}\n取消：${choices[1]?.label ?? '取消'}`)
+            ? choices[0].value : choices[1]?.value ?? null);
     }
     closeChoice();
     return new Promise((resolve) => {
@@ -74,11 +74,11 @@ export function askChoice(message, choices, { canCancel = true } = {}) {
         const cancel = () => finish(null);
         closeOpenChoice = cancel;
         document.getElementById('choiceMessage').textContent = message;
-        document.getElementById('choiceButtons').replaceChildren(...[...choices, ...(canCancel ? [{ value: null, label: '取消' }] : [])].map(({ value, label }, i) => {
+        document.getElementById('choiceButtons').replaceChildren(...[...choices, ...(canCancel ? [{ value: null, label: '取消' }] : [])].map(({ value, label, isDanger }, i) => {
             const button = document.createElement('button');
             button.type = 'button';
             button.textContent = label;
-            button.className = i === 0 ? 'button-primary' : 'button-muted';
+            button.className = isDanger ? 'button-danger' : i === 0 ? 'button-primary' : 'button-muted';
             button.addEventListener('click', () => finish(value));
             return button;
         }));
@@ -88,6 +88,34 @@ export function askChoice(message, choices, { canCancel = true } = {}) {
 }
 export function closeChoice() {
     closeOpenChoice?.();
+}
+export const isChoiceOpen = () => !!closeOpenChoice;
+
+const hasDialog = () => !!document.getElementById('choiceDialog').showModal;
+
+// 只有一個按鈕的通知；使用者看完後才繼續的流程要 await
+export async function showNotice(message) {
+    if (!hasDialog()) return window.alert(message);
+    await askChoice(message, [{ value: true, label: '知道了' }], { canCancel: false });
+}
+
+// 確認後才做的事。confirm、cancel 是按鈕文字，要直接寫出按了會怎樣。
+// keepsData：不會丟掉東西，確認的按鈕就是主要按鈕；否則主要按鈕是留下來，避免按錯
+export async function askConfirm({ message, confirm, cancel = '取消', keepsData = false }) {
+    if (!hasDialog()) return window.confirm(message);
+    const yes = { value: true, label: confirm, isDanger: !keepsData }, no = { value: false, label: cancel };
+    return !!await askChoice(message, keepsData ? [yes, no] : [no, yes], { canCancel: false });
+}
+
+// 需要時先確認再執行：confirmation 是 askConfirm() 的參數，不用確認時是 null。
+// 已經執行回傳 true；還在等使用者決定回傳 false，畫面先維持原樣
+export function runAfterConfirm(confirmation, action) {
+    if (!confirmation) {
+        action();
+        return true;
+    }
+    askConfirm(confirmation).then(confirmed => confirmed && action());
+    return false;
 }
 
 const UPDATE_CHECK_INTERVAL_MS = 60 * 60 * 1000;
@@ -148,9 +176,9 @@ export function showUpdateToast(applyUpdate, getUnsavedWork) {
     const applyBtn = document.getElementById('updateToastApply');
     const laterBtn = document.getElementById('updateToastLater');
 
-    applyBtn.onclick = () => {
+    applyBtn.onclick = async () => {
         const unsaved = getUnsavedWork();
-        if (unsaved && !window.confirm(`更新會重新載入頁面，${unsaved}會消失。確定要現在更新嗎？`)) return;
+        if (unsaved && !await askConfirm({ message: `更新會重新載入頁面，${unsaved}會消失。`, confirm: '放棄並更新', cancel: '先不要更新' })) return;
         applyBtn.disabled = true;
         applyBtn.textContent = '更新中…';
         applyUpdate();

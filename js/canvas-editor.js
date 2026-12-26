@@ -1,5 +1,8 @@
 import { createAppState } from './state.js';
-import { askChoice, closeChoice, waitForPaint, setStatusPanel, hideStatusPanel, showToast, dismissToastAction } from './ui.js';
+import {
+    askChoice, askConfirm, closeChoice, dismissToastAction, hideStatusPanel, isChoiceOpen, runAfterConfirm, setStatusPanel,
+    showNotice, showToast, waitForPaint
+} from './ui.js';
 import { prepareImageFile } from './image-loader.js';
 import { getJsPdfConstructor, loadImageFromDataUrl, isCardShaped, createA4Pdf, createCardSheetPdf } from './pdf-export.js';
 import { detectAspectRatio } from './aspect-ratio.js';
@@ -96,7 +99,7 @@ export function initScannerApp() {
                 const algo = btn.dataset.algo || 'auto';
                 // 若已有手動微調，切換前先跟使用者確認
                 if (pointsDirty && algo !== currentDetectionAlgo) {
-                    const proceed = window.confirm('換個方式抓邊會蓋掉你目前的手動微調，確定要重新偵測嗎？');
+                    const proceed = await askConfirm({ message: '換個方式抓邊，會蓋掉你剛才調整的位置。', confirm: '重新抓邊', cancel: '保留我的調整' });
                     if (!proceed) return;
                 }
                 algoButtons.forEach(b => {
@@ -531,10 +534,13 @@ export function initScannerApp() {
         showView('home');
     }
 
-    function confirmLeaveEditor() {
+    // 離開裁切畫面，回到首頁。要先問使用者時回傳 false
+    function leaveEditor() {
         const { length } = queue.waiting;
-        if (length) return window.confirm(`還有 ${length} 張選好的照片沒處理，返回首頁就要重新選取。要繼續嗎？`);
-        return !pointsDirty || window.confirm('返回首頁會放棄這張照片和目前的調整。要繼續嗎？');
+        const confirmation = length
+            ? { message: `還有 ${length} 張選好的照片沒處理，返回首頁就要重新選取。`, confirm: '放棄，回首頁', cancel: '繼續處理' }
+            : pointsDirty ? { message: '返回首頁會放棄這張照片和目前的調整。', confirm: '放棄這張', cancel: '繼續調整' } : null;
+        return runAfterConfirm(confirmation, goHome);
     }
 
     // ---------- 重新調整多頁文件的某一頁 ----------
@@ -553,9 +559,13 @@ export function initScannerApp() {
     });
 
     function editPage(index) {
+        if (queue.waiting.length) return showNotice(`還有 ${queue.waiting.length} 張選好的照片沒處理，請先處理完，再重新調整。`);
+        runAfterConfirm(hasUnsavedResult()
+            ? { message: '目前這張還沒儲存、分享或加入多頁，重新調整別頁就沒了。', confirm: '放棄目前這張', cancel: '先不要調整' } : null, () => startPageEdit(index));
+    }
+
+    function startPageEdit(index) {
         const page = state.pdfPages[index], source = pageSources.get(page);
-        if (queue.waiting.length) return alert(`還有 ${queue.waiting.length} 張選好的照片沒處理，請先處理完，再重新調整。`);
-        if (hasUnsavedResult() && !window.confirm('目前這張還沒儲存、分享或加入多頁，重新調整別頁就沒了。要繼續嗎？')) return;
         goHome();
         editingPage = {
             index, page, source, isLoaded: false,
@@ -602,9 +612,9 @@ export function initScannerApp() {
     function failPageEdit(err) {
         console.error('無法重新調整', err);
         const { index } = editingPage;
-        alert('原本的照片讀不到了，沒辦法重新調整。這一頁還在，要修改請刪除後重拍。');
         goHome();
         showPageInPreview(index);
+        showNotice('原本的照片讀不到了，沒辦法重新調整。這一頁還在，要修改請刪除後重拍。');
     }
 
     // 下一頁要沿用的濾鏡不受影響；調整的就是最後一頁時，才接著用新的
@@ -618,14 +628,15 @@ export function initScannerApp() {
         updateRatioLabel();
     }
 
-    // 使用者選擇留下時回傳 false
+    // 要先問使用者時回傳 false
     function cancelPageEdit() {
         const isChanged = !resultSaved || (pointsDirty && currentView() === 'editor');
-        if (isChanged && !window.confirm('這一頁的修改還沒更新，返回就會放棄，頁面維持原樣。要繼續嗎？')) return false;
         const { index } = editingPage;
-        goHome();
-        showPageInPreview(index);
-        return true;
+        return runAfterConfirm(isChanged
+            ? { message: '這一頁的修改還沒更新。放棄的話，頁面會維持原樣。', confirm: '放棄修改', cancel: '繼續編輯' } : null, () => {
+            goHome();
+            showPageInPreview(index);
+        });
     }
 
     function updateEditedPage(dataUrl) {
@@ -754,7 +765,7 @@ export function initScannerApp() {
         document.getElementById(id).addEventListener('click', () => {
             markupEditor.open(mode, cleanResult.dataUrl, resultMarkup).catch((err) => {
                 console.error('無法開啟編輯畫面', err);
-                alert('無法開啟編輯畫面，請再試一次。');
+                showNotice('無法開啟編輯畫面，請再試一次。');
             });
         });
     }
@@ -805,7 +816,7 @@ export function initScannerApp() {
             if (cleanResult === before) showResult(result); // 否則是途中已經離開
         } catch (err) {
             console.error('旋轉失敗', err);
-            alert('旋轉失敗，請再試一次。');
+            showNotice('旋轉失敗，請再試一次。');
         } finally {
             setResultBusy(false);
         }
@@ -836,6 +847,10 @@ export function initScannerApp() {
         getDepth: () => VIEWS.indexOf(currentView()) + (cardMode.isActive() ? 1 : 0) + (editingPage ? 1 : 0)
             + (hasOpenPanel() ? 1 : 0) + (isPreviewOpen() && isResultViewerOpen() ? 1 : 0),
         goBack: () => {
+            if (isChoiceOpen()) { // 正在問問題：返回鍵只關掉視窗
+                closeChoice();
+                return false;
+            }
             if (markupEditor.isOpen()) return markupEditor.requestClose();
             if (closeTopPanel()) return true;
             if (editingPage) return cancelPageEdit(); // 從多頁預覽來的，直接回到預覽
@@ -848,14 +863,14 @@ export function initScannerApp() {
                 return true;
             }
             if (currentView() === 'home') return cardMode.requestExit();
-            if (!confirmLeaveEditor()) return false;
-            goHome();
-            return true;
+            return leaveEditor();
         }
     });
 
     document.addEventListener('keydown', (e) => {
         if (e.key !== 'Escape' || e.isComposing) return; // 輸入法選字時的 Esc 不算
+        if (isChoiceOpen()) return; // 瀏覽器會關掉視窗
+        e.preventDefault(); // 否則剛打開的確認視窗會被同一次 Esc 關掉
         if (markupEditor.isOpen()) markupEditor.requestClose();
         else closeTopPanel();
     });
@@ -1560,11 +1575,11 @@ export function initScannerApp() {
         }
     };
 
-    imageObj.onerror = () => {
+    imageObj.onerror = async () => {
         hideImagePrepStatus();
         hideImageAnalysisStatus();
         if (editingPage && !editingPage.isLoaded) return failPageEdit('圖片載入失敗');
-        alert('圖片載入失敗，請重新選取照片。');
+        await showNotice('圖片載入失敗，請重新選取照片。');
         if (cardMode.isActive()) goHome();
         else if (queue.total > 1) finishPhoto();
     };
@@ -1608,7 +1623,7 @@ export function initScannerApp() {
             if (id !== prepareId) return true;
             console.error('圖片準備失敗', err);
             hideImagePrepStatus();
-            alert(position && !isCard ? `${position}無法讀取，已略過。` : `${position || '圖片'}無法讀取，請重新選取照片。`);
+            await showNotice(position && !isCard ? `${position}無法讀取，已略過。` : `${position || '圖片'}無法讀取，請重新選取照片。`);
             return false;
         }
     }
@@ -1640,37 +1655,32 @@ export function initScannerApp() {
                     if (foundImage) break;
                 }
                 if (!foundImage) {
-                    alert('剪貼簿中沒有找到圖片喔！請先複製一張圖片再試一次。');
+                    showNotice('剪貼簿中沒有找到圖片喔！請先複製一張圖片再試一次。');
                 }
             } catch (err) {
                 console.error('讀取剪貼簿失敗:', err);
-                alert('無法讀取剪貼簿。請確保網頁處於 HTTPS 安全連線，並允許剪貼簿讀取權限。');
+                showNotice('無法讀取剪貼簿。請確保網頁處於 HTTPS 安全連線，並允許剪貼簿讀取權限。');
             }
         });
     }
 
     // 貼上會直接換掉目前的畫面，有還沒保存的內容時先確認
-    function confirmReplaceByPaste() {
-        if (queue.waiting.length) {
-            return window.confirm(`還有 ${queue.waiting.length} 張選好的照片沒處理，貼上新圖片就要重新選取。要繼續嗎？`);
-        }
-        if (hasUnsavedResult()) {
-            return window.confirm('這張還沒儲存、分享或加入多頁，貼上新圖片就沒了。要繼續嗎？');
-        }
-        if (pointsDirty && currentView() === 'editor') {
-            return window.confirm('貼上新圖片會換掉目前正在調整的照片。要繼續嗎？');
-        }
+    async function confirmReplaceByPaste() {
+        const ask = message => askConfirm({ message, confirm: '放棄並貼上', cancel: '不要貼上' });
+        if (queue.waiting.length) return ask(`還有 ${queue.waiting.length} 張選好的照片沒處理，貼上新圖片就要重新選取。`);
+        if (hasUnsavedResult()) return ask('這張還沒儲存、分享或加入多頁，貼上新圖片就沒了。');
+        if (pointsDirty && currentView() === 'editor') return ask('貼上新圖片會換掉目前正在調整的照片。');
         return true;
     }
 
     // 支援從剪貼簿貼上照片
     window.addEventListener('paste', async (e) => {
-        if (markupEditor.isOpen()) return; // 正在輸入浮水印文字
+        if (markupEditor.isOpen() || isChoiceOpen()) return; // 正在輸入浮水印文字，或在回答問題
         const items = (e.clipboardData || window.clipboardData).items;
         for (let i = 0; i < items.length; i++) {
             if (items[i].kind === 'file' && items[i].type.startsWith('image/')) {
                 const file = items[i].getAsFile();
-                if (!confirmReplaceByPaste() || !await chooseDocumentForNextPage()) break;
+                if (!await confirmReplaceByPaste() || !await chooseDocumentForNextPage()) break;
                 resultMarkup = createEmptyMarkup(); // 換成另一份文件，不需要提醒遮蓋已清除
                 resetFileNameForNextDocument();
                 openPhotos([file]);
@@ -1680,11 +1690,11 @@ export function initScannerApp() {
     });
 
     // 處理圖片旋轉 90 度
-    btnRotate.addEventListener('click', () => {
+    btnRotate.addEventListener('click', async () => {
         if (!state.currentFile) return;
         // 旋轉後會重新自動偵測角點，若使用者已經手動微調過則先確認
         if (pointsDirty) {
-            const proceed = window.confirm('旋轉會蓋掉你目前的手動微調，確定要旋轉嗎？');
+            const proceed = await askConfirm({ message: '旋轉後會重新抓邊，蓋掉你剛才調整的位置。', confirm: '旋轉', cancel: '保留我的調整' });
             if (!proceed) return;
         }
         cancelProcessing();
@@ -2483,7 +2493,7 @@ export function initScannerApp() {
         } catch(err) {
             if (isCancelled()) return 'cancelled';
             console.error("OpenCV Processing Error:", err);
-            alert("處理圖片時發生錯誤！");
+            showNotice("處理圖片時發生錯誤！");
             return 'failed';
         } finally {
             disposeCvResources(
@@ -2503,7 +2513,7 @@ export function initScannerApp() {
 
     // ---------- 分享檔案 (Web Share API) ----------
     // 分享被拒絕 (NotAllowedError) 有兩種可能，處理方式不同：
-    // 1. 檔案準備太久，離使用者點按已經隔了一段時間 → 把做好的檔案留著，再按一次就能立刻分享
+    // 1. 檔案準備太久，離使用者點按已經隔了一段時間 → 把做好的檔案留著，請使用者按「分享」就能立刻分享
     // 2. 瀏覽器不允許分享這種檔案 → 再按幾次都沒用，直接改成下載
     let preparedShare = null; // { sources, file }
     function getPreparedShare(sources) {
@@ -2530,18 +2540,18 @@ export function initScannerApp() {
             if (err.name === 'AbortError') return false; // 使用者自己取消
             console.error('分享失敗', err);
             if (!file) {
-                alert('檔案製作失敗，請稍後再試。');
+                showNotice('檔案製作失敗，請稍後再試。');
                 return false;
             }
             if (err.name === 'NotAllowedError' && !justClicked) {
                 preparedShare = { sources, file };
-                alert('檔案準備好了，請再按一次分享。');
-                return false;
+                const shareNow = await askChoice('檔案準備好了。', [{ value: true, label: '分享' }]);
+                return shareNow ? shareFile(sources, createFile) : false;
             }
             const kind = file.type === 'application/pdf' ? ' PDF' : '圖片';
             if (err.name === 'NotAllowedError') rememberRefusedShare(file.type);
             downloadBlob(file, file.name);
-            alert(`這個瀏覽器無法直接分享${kind}，已改為下載「${file.name}」。\n`
+            showNotice(`這個瀏覽器無法直接分享${kind}，已改為下載「${file.name}」。\n`
                 + '請到 LINE 或 Email 附加這個檔案；改用 Chrome 開啟本站，通常就能直接分享。');
             return true;
         }
@@ -2599,7 +2609,7 @@ export function initScannerApp() {
             if (dataUrl === getResultDataUrl()) setResultSaved(true);
         } catch (err) {
             console.error('儲存失敗', err);
-            alert('儲存時發生錯誤，請稍後再試。');
+            showNotice('儲存時發生錯誤，請稍後再試。');
         }
     });
 
@@ -2651,7 +2661,7 @@ export function initScannerApp() {
             if (await deliver(createFile, fileName, sides)) cardMode.markExported(sides);
         } catch (err) {
             console.error('PDF 匯出失敗', err);
-            alert('匯出 PDF 時發生錯誤，請稍後再試。');
+            showNotice('匯出 PDF 時發生錯誤，請稍後再試。');
         } finally {
             cardSaveBtn.disabled = cardShareBtn.disabled = false;
         }
@@ -2665,8 +2675,8 @@ export function initScannerApp() {
         shareFile([fileName, quality.get(), ...sides.map(side => side.dataUrl)], createFile)));
 
     // 處理清空多頁文件邏輯
-    [btnClearPdfCart, document.getElementById('btnPreviewClear')].forEach(btn => btn.addEventListener('click', () => {
-        if (!confirm(`確定要清空已掃描的 ${state.pdfPages.length} 頁文件嗎？`)) return;
+    [btnClearPdfCart, document.getElementById('btnPreviewClear')].forEach(btn => btn.addEventListener('click', async () => {
+        if (!await askConfirm({ message: `要清空已掃描的 ${state.pdfPages.length} 頁嗎？清空後不能復原。`, confirm: '清空全部', cancel: '保留' })) return;
         dismissToastAction();
         setPages([]);
         setPreviewOpen(false);
@@ -2695,7 +2705,7 @@ export function initScannerApp() {
             }
         } catch (err) {
             console.error('PDF 匯出失敗', err);
-            alert('匯出 PDF 時發生錯誤，請稍後再試。');
+            showNotice('匯出 PDF 時發生錯誤，請稍後再試。');
         } finally {
             pagesButtons.forEach(btn => { btn.disabled = false; });
             busyButtons.forEach((btn, i) => { btn.textContent = labels[i]; });
@@ -2721,7 +2731,7 @@ export function initScannerApp() {
                 ? '目前只有 1 頁，拼版會只有正面。'
                 : `共 ${images.length} 頁，最後一張 A4 會只有一面。`);
         }
-        if (warnings.length && !confirm(`${warnings.join('\n')}\n仍要繼續嗎？`)) return null;
+        if (warnings.length && !await askConfirm({ message: warnings.join('\n'), confirm: '繼續拼版', keepsData: true })) return null;
         return createCardSheetPdf(images);
     }
 
@@ -2898,7 +2908,7 @@ export function initScannerApp() {
     // 處理重拍/退回首頁邏輯
     btnRetake.addEventListener('click', () => {
         if (editingPage) cancelPageEdit();
-        else if (confirmLeaveEditor()) goHome();
+        else leaveEditor();
     });
 
     // 點結果圖放大檢視文字細節，再點一下關閉
@@ -2921,11 +2931,8 @@ export function initScannerApp() {
     const btnNextScan = document.getElementById('btnNextScan');
     if (btnNextScan) {
         btnNextScan.addEventListener('click', () => {
-            if (!resultSaved) {
-                const proceed = window.confirm('這張還沒儲存、分享或加入多頁，直接下一張就沒了。要繼續嗎？');
-                if (!proceed) return;
-            }
-            finishPhoto();
+            runAfterConfirm(resultSaved ? null
+                : { message: '這張還沒儲存、分享或加入多頁，直接下一張就沒了。', confirm: '放棄這張', cancel: '留在這裡' }, finishPhoto);
         });
     }
 

@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import {
-    addPage, applyMarkup, CARD, crop, download, dragOnMarkup, expectDraft, findLayoutProblems, openApp, photoToScreen,
-    readRegion, resultSrc, scan, toExport, waitForEngine, watchPage
+    addPage, answerDialog, applyMarkup, CARD, crop, download, dragOnMarkup, expectDraft, findLayoutProblems,
+    openApp, photoToScreen, readRegion, resultSrc, scan, toExport, waitForEngine, watchPage
 } from './helpers.js';
 
 const NOTE = { width: 1600, height: 1200, quad: [[300, 200], [1300, 200], [1300, 1000], [300, 1000]], text: 'PAGE 2' };
@@ -91,8 +91,11 @@ test('重新調整：設定都還在，取消時維持原樣，更新後只換�
     await editPage(page, 1);
     await pickFilter(page, 'none');
     await page.click('#cancelEditBtn');
+    await answerDialog(page, '還沒更新', '繼續編輯');
+    await expect(page.locator('#resultCard')).toBeVisible();
+    await page.goBack();
+    await answerDialog(page, '還沒更新', '放棄修改');
     await expect(page.locator('#pdfPreviewModal')).toBeVisible();
-    expect(dialogs.join()).toContain('還沒更新');
     expect(JSON.stringify(await getPages(page)) === JSON.stringify(before)).toBe(true);
 
     // 換濾鏡再更新：遮蓋和方向都保留
@@ -167,6 +170,7 @@ test('重新調整：另一張還沒保存時先確認；重新打開後的頁�
     await page.click('#pdfBadgeToggle');
     await thumb(page, 1).click();
     await page.click('#editPageBtn');
+    await answerDialog(page, '目前這張還沒儲存', '放棄目前這張');
     await expect(page.locator('#resultTitle')).toHaveText('調整 · 第 1 頁');
     await page.click('#cancelEditBtn');
     await expectDraft(page, { entries: 2, pages: 1 }); // 只存頁面，不存原本的照片
@@ -182,7 +186,7 @@ test('重新調整：另一張還沒保存時先確認；重新打開後的頁�
 });
 
 test('重新調整：相簿的照片還沒處理完時，不會弄丟後面的照片', async ({ page }) => {
-    const { dialogs } = watchPage(page);
+    watchPage(page);
     await openApp(page);
     await scan(page);
     await addPage(page);
@@ -201,7 +205,7 @@ test('重新調整：相簿的照片還沒處理完時，不會弄丟後面的�
     await page.click('#pdfBadgeToggle');
     await thumb(page, 1).click();
     await page.click('#editPageBtn');
-    await expect.poll(() => dialogs.join()).toContain('還有 1 張');
+    await answerDialog(page, '還有 1 張', '知道了');
     await page.click('#resultViewerClose');
     await page.click('#btnClosePreview');
     await expect(page.locator('#exportTitle')).toContainText('第 1／2 張');

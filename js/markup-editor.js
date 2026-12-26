@@ -1,4 +1,5 @@
 // 「遮蓋個資 / 浮水印」編輯畫面：全螢幕，套用後才會改到結果
+import { runAfterConfirm, showNotice } from './ui.js';
 import { createEmptyMarkup, drawWatermark, fillBoxes, hasMarkup, renderMarkup } from './markup.js';
 import { loadImageFromDataUrl } from './pdf-export.js';
 import { findTextRegions } from './text-finder.js';
@@ -481,12 +482,10 @@ export function createMarkupEditor({ onApply, onToggle }) {
             && JSON.stringify(watermark) !== JSON.stringify(before.watermark);
     }
 
-    // 放棄修改並關閉；使用者選擇留下時回傳 false
+    // 放棄修改並關閉；要先問使用者時回傳 false
     function requestClose() {
         if (!session) return true;
-        if (isDirty() && !window.confirm('放棄剛才的遮蓋和浮水印修改嗎？')) return false;
-        close();
-        return true;
+        return runAfterConfirm(isDirty() ? { message: '剛才的遮蓋和浮水印還沒套用，離開就會放棄。', confirm: '放棄修改', cancel: '繼續編輯' } : null, close);
     }
 
     applyBtn.addEventListener('click', async () => {
@@ -508,7 +507,7 @@ export function createMarkupEditor({ onApply, onToggle }) {
             if (session === current) close();
         } catch (err) {
             console.error('套用遮蓋與浮水印失敗', err);
-            alert('套用失敗，請再試一次。');
+            showNotice('套用失敗，請再試一次。');
         } finally {
             applyBtn.disabled = false;
         }
