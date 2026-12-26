@@ -32,7 +32,7 @@
 - **📤 直接分享**：JPG、PDF、多頁文件和證件拼版都能直接傳到 LINE、Email 等 App（需要瀏覽器支援分享檔案；不支援分享 PDF 的瀏覽器會改為下載）。
 - **🪪 證件正反面模式**：首頁按一下就開始，引導你先掃正面、再掃反面，直接得到一張 A4。反面會沿用正面的濾鏡和浮水印，也可以重拍、對調；點圖片可以放大檢查，或重新調整裁切、濾鏡和遮蓋；相簿可以一次選兩張。還沒匯出時同樣會暫存在手機裡，拍反面時網頁被關掉，正面也不用重拍。
 - **🖨️ 實際大小拼版**：正面、反面以實際大小（證件 85.6 × 54 mm、名片 90 × 54 mm）排在同一張 A4，直接列印就是影本。
-- **📱 PWA 體驗**：可加到主畫面、離線可用、獨立 App 圖示、全螢幕 standalone；有新版本時會跳出提示，按一下就更新。
+- **📱 PWA 體驗**：可加到主畫面、離線可用、獨立 App 圖示、全螢幕 standalone；有新版本時會跳出提示，按一下就更新。Android 長按 App 圖示可以直接選「拍文件」或「證件正反面」。
 
 ---
 
@@ -104,6 +104,7 @@ Service Worker 有版本號機制，你更新程式碼時只要改 `sw.js` 裡�
 ├─ sw.js                       # Service Worker (含 CACHE_NAME 版本)
 ├─ serve.py                    # 本機 HTTPS 開發伺服器
 ├─ icon.svg / icon-192.png / icon-512.png
+├─ shortcut-scan.png / shortcut-card.png   # 長按 App 圖示的捷徑
 ├─ css/
 │  └─ styles.css
 ├─ tests/                      # 自動測試（package.json、playwright.config.js 只供測試使用）
@@ -115,6 +116,7 @@ Service Worker 有版本號機制，你更新程式碼時只要改 `sw.js` 裡�
    ├─ canvas-editor.js         # 主邏輯：偵測 / 手勢 / UI
    ├─ card-mode.js             # 證件正反面模式：引導掃描兩面
    ├─ navigation.js            # 手機返回鍵：退回上一個畫面
+   ├─ shortcuts.js             # 長按 App 圖示的捷徑
    ├─ image-filters.js         # 白平衡 / 去除陰影 / 邊角修飾（worker、主緒共用）
    ├─ image-loader.js          # 圖片載入 + EXIF 方向處理
    ├─ aspect-ratio.js          # 自動比例：還原透視後判斷證件 / 名片 / A4

@@ -41,6 +41,8 @@ test('離線：從帶有參數的連結開啟也能用', async ({ page, context 
     await context.setOffline(true);
     await page.goto(`${server.url}?fbclid=test`);
     await waitForEngine(page);
+    await page.goto(`${server.url}?action=card`); // 長按 App 圖示的捷徑
+    await expect(page.locator('#cardModeCard')).toBeVisible();
 });
 
 test('更新：發布新版後跳出提示，按下更新就換成新版', async ({ page }) => {
