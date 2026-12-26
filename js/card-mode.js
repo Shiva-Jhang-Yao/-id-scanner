@@ -139,6 +139,7 @@ export function createCardMode({ pickPhoto, onView, onStart, onExit, onChange })
 
     return {
         isActive: () => active,
+        start,
         render,
         requestExit,
         restore,

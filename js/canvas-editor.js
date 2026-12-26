@@ -13,6 +13,7 @@ import { createFilterControls } from './filter-controls.js';
 import { createDraftStore } from './draft-store.js';
 import { compressImage, compressImages, createQualityPicker, getDataUrlBytes } from './export-quality.js';
 import { estimateBlurSigma } from './sharpness.js';
+import { createShortcuts } from './shortcuts.js';
 import { createBackNavigation } from './navigation.js';
 import { createEmptyMarkup, getWatermarkLabel, hasMarkup, renderMarkup, rotateImage, rotateMarkup } from './markup.js';
 import { createMarkupEditor } from './markup-editor.js';
@@ -159,6 +160,7 @@ export function initScannerApp() {
     // 2. 全域狀態變數 (Global State)
     // ==========================================
     const state = createAppState();
+    const shortcuts = createShortcuts(); // 會改網址，要在建立返回鍵的紀錄之前
 
     // 證件正反面模式：和一般掃描用同樣的裁切和調整畫面，掃好的兩面另外存放
     let nameBeforeCardMode = '';
@@ -1436,7 +1438,6 @@ export function initScannerApp() {
 
     const processBtnLabel = processBtn.querySelector('span');
     function updateProcessButtonState() {
-        if (currentView() !== 'editor') return;
         processBtn.disabled = !cvReady;
         if (processBtnLabel) {
             processBtnLabel.textContent = cvReady ? '裁切圖片' : '影像引擎載入中';
@@ -3097,7 +3098,21 @@ export function initScannerApp() {
         });
     }
 
-    restorePagesDraft().then(restoreCardDraft); // 證件會切換到證件模式，所以最後才問
+    // ---------- 長按 App 圖示的捷徑 ----------
+    function runShortcut(action) {
+        if (action === 'card' && cardMode.isActive()) return;
+        const isBusy = markupEditor.isOpen() || isChoiceOpen() || currentView() === 'editor' || !!editingPage
+            || queue.waiting.length > 0 || hasUnsavedResult();
+        if (isBusy) return showToast('目前這張還沒完成，先處理完再換');
+        if (action === 'card') cardMode.start();
+        else if (action === 'scan' && (!cardMode.isActive() || cardMode.requestExit())) goHome();
+    }
+
+    // 證件會切換到證件模式，所以最後才問。上次沒完成的都問過之後，才處理捷徑；「拍文件」本來就在首頁
+    restorePagesDraft().then(restoreCardDraft).then(() => {
+        if (shortcuts.initialAction === 'card') runShortcut('card');
+        shortcuts.listen(runShortcut);
+    });
 
     return {
         onOpenCvReady,

@@ -28,6 +28,13 @@ test('所有程式與樣式都在離線快取清單裡', () => {
     assert.deepEqual(files.filter(file => !cachedFiles.includes(file)), []);
 });
 
+test('manifest.json 的圖示都存在，離線快取和本機伺服器也都有', () => {
+    const { icons, shortcuts } = JSON.parse(read('manifest.json'));
+    const files = [...icons, ...shortcuts.flatMap(shortcut => shortcut.icons)].map(({ src }) => src.replace('./', ''));
+    assert.ok(files.length > icons.length);
+    assert.deepEqual(files.filter(file => !existsSync(path.join(ROOT, file)) || !cachedFiles.includes(file) || !read('serve.py').includes(`"${file}"`)), []);
+});
+
 test('網頁不引用第三方網站的程式或樣式', () => {
     assert.doesNotMatch(read('index.html'), /<(?:script|link)[^>]+(?:src|href)="(?:https?:)?\/\//);
 });

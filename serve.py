@@ -39,6 +39,8 @@ PUBLIC_FILES = {
     "icon.svg",
     "icon-192.png",
     "icon-512.png",
+    "shortcut-scan.png",
+    "shortcut-card.png",
 }
 PUBLIC_DIRS = {"css", "js", "vendor"}
 

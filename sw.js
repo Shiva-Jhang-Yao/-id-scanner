@@ -1,5 +1,5 @@
 const CACHE_PREFIX = 'id-scanner-';
-const CACHE_NAME = `${CACHE_PREFIX}v2.25.0`; // 更新版本號以觸發 PWA 強制更新
+const CACHE_NAME = `${CACHE_PREFIX}v2.26.0`; // 更新版本號以觸發 PWA 強制更新
 
 // App 自己的檔案：檔名不變、內容會變，安裝時必須略過 HTTP 快取，否則新版快取可能裝進舊檔
 const appFiles = [
@@ -14,6 +14,7 @@ const appFiles = [
     './js/canvas-editor.js',
     './js/card-mode.js',
     './js/navigation.js',
+    './js/shortcuts.js',
     './js/image-filters.js',
     './js/file-name.js',
     './js/markup.js',
@@ -30,7 +31,9 @@ const appFiles = [
     './manifest.json',
     './icon.svg',
     './icon-192.png',
-    './icon-512.png'
+    './icon-512.png',
+    './shortcut-scan.png',
+    './shortcut-card.png'
 ];
 
 // 第三方套件：檔名含版本號、內容不變，可以沿用 HTTP 快取，避免重抓 10MB。
