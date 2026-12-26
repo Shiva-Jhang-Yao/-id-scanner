@@ -1,7 +1,7 @@
 import { createAppState } from './state.js';
 import {
-    askChoice, askConfirm, closeChoice, dismissToastAction, hideStatusPanel, isChoiceOpen, runAfterConfirm, setStatusPanel,
-    showNotice, showToast, waitForPaint
+    askChoice, askConfirm, closeChoice, dismissToastAction, hideStatusPanel, isChoiceOpen, makeImageButton,
+    runAfterConfirm, setStatusPanel, showNotice, showToast, waitForPaint
 } from './ui.js';
 import { prepareImageFile } from './image-loader.js';
 import { getJsPdfConstructor, loadImageFromDataUrl, isCardShaped, createA4Pdf, createCardSheetPdf } from './pdf-export.js';
@@ -179,7 +179,19 @@ export function initScannerApp() {
         });
     }
     const cardMode = createCardMode({
-        pickPhoto: source => getPhotoInput(source).click(),
+        pickPhoto: (source, side) => pickPhotos(source, {
+            multiple: !side,
+            onPick: (files, options) => {
+                if (side?.source) { // 和原本那一面用同樣的濾鏡；裁切後會提醒遮蓋已經清除
+                    filterControls.setState(side.source.filters);
+                    resultMarkup = side.source.markup;
+                } else if (side) { // 重新開啟後不知道有沒有遮蓋過
+                    showToast('如果原本有遮蓋，要重新加上');
+                }
+                return openPhotos(files, options);
+            }
+        }),
+        onView: index => openResultViewer(cardMode.getSides()[index].dataUrl, undefined, index),
         onStart: () => {
             if (!document.body.classList.contains('card-mode')) nameBeforeCardMode = customFileName;
             setCustomFileName('');
@@ -421,12 +433,12 @@ export function initScannerApp() {
 
     // ---------- 放大檢視結果 ----------
     // 放大到剛好放得下的 2.5 倍，用手指滑動查看；at 是點到的位置（0~1），放大後仍在畫面中間。
-    // 多頁預覽的縮圖很小，所以先顯示整頁，再點一下才放大
+    // 多頁文件和證件的縮圖很小，所以先顯示整頁，再點一下才放大
     const RESULT_ZOOM = 2.5;
     const PAGE_VIEWER_MARGIN = 72; // 整頁顯示時，上下留給按鈕的高度
     const resultViewer = document.getElementById('resultViewer');
     const viewerImage = document.getElementById('resultViewerImage');
-    let viewerPage = null; // 正在看多頁文件的第幾頁（從 0 開始）；null = 目前的結果
+    let viewerPage = null; // 正在看第幾頁或證件的哪一面（從 0 開始）；null = 目前的結果
     let viewerZoomed = false;
     function setViewerZoom(zoomed, at = { x: 0.5, y: 0.5 }) {
         const { naturalWidth, naturalHeight } = viewerImage;
@@ -444,14 +456,17 @@ export function initScannerApp() {
     async function openResultViewer(src, at, page = null) {
         viewerPage = page;
         viewerImage.src = src;
-        viewerImage.alt = page === null ? '放大的裁切結果 (點一下關閉)' : `第 ${page + 1} 頁 (點一下放大或還原)`;
+        const pages = page === null ? [] : getDocumentPages();
+        viewerImage.alt = page === null ? '放大的裁切結果 (點一下關閉)' : `${pages[page].name} (點一下放大或還原)`;
         document.getElementById('pageViewerBar').classList.toggle('is-hidden', page === null);
         if (page !== null) {
-            const canEdit = pageSources.has(src);
-            document.getElementById('editPageBtn').classList.toggle('is-hidden', !canEdit);
-            document.getElementById('pageViewerText').textContent = `${page + 1}／${state.pdfPages.length} 頁`;
+            const { source, name, unit } = pages[page];
+            document.getElementById('editPageBtn').classList.toggle('is-hidden', !source);
+            document.getElementById('pageViewerText').textContent = cardMode.isActive() ? name : `${page + 1}／${pages.length} 頁`;
             viewerPrevBtn.disabled = page === 0;
-            viewerNextBtn.disabled = page === state.pdfPages.length - 1;
+            viewerNextBtn.disabled = page === pages.length - 1;
+            viewerPrevBtn.setAttribute('aria-label', `上一${unit}`);
+            viewerNextBtn.setAttribute('aria-label', `下一${unit}`);
         }
         resultViewer.classList.remove('is-hidden');
         syncBackNavigation();
@@ -461,8 +476,8 @@ export function initScannerApp() {
     // 上一頁、下一頁：按按鈕，或在顯示整頁時左右滑
     const viewerPrevBtn = document.getElementById('viewerPrevBtn'), viewerNextBtn = document.getElementById('viewerNextBtn');
     function turnViewerPage(delta) {
-        const page = viewerPage + delta;
-        if (state.pdfPages[page]) openResultViewer(state.pdfPages[page], undefined, page);
+        const index = viewerPage + delta, page = getDocumentPages()[index];
+        if (page) openResultViewer(page.dataUrl, undefined, index);
     }
     viewerPrevBtn.addEventListener('click', () => turnViewerPage(-1));
     viewerNextBtn.addEventListener('click', () => turnViewerPage(1));
@@ -541,6 +556,7 @@ export function initScannerApp() {
             appendToExported = false;
         }
         endPageEdit();
+        cardMode.cancelReplacing();
         resetFileNameForNextDocument();
         cleanResult = null; // 沒有遮蓋的版本不要留著
         exportImage.removeAttribute('src');
@@ -557,9 +573,15 @@ export function initScannerApp() {
         return runAfterConfirm(confirmation, goHome);
     }
 
-    // ---------- 重新調整多頁文件的某一頁 ----------
-    // 用原本的照片和設定打開調整畫面，按「更新」才會換掉那一頁
-    let editingPage = null; // { index, page, source, isLoaded, previous }：previous 是打開前的濾鏡和比例
+    // ---------- 重新調整多頁文件的某一頁、證件的某一面 ----------
+    // 用原本的照片和設定打開調整畫面，按「更新」才會換掉
+
+    // 目前文件的每一頁；證件模式是正面、反面。source 是怎麼做出來的，沒有就不能重新調整
+    const getDocumentPages = () => (cardMode.isActive()
+        ? cardMode.getSides().map(({ dataUrl, source }, i) => ({ dataUrl, source, name: SIDE_NAMES[i], unit: '面' }))
+        : state.pdfPages.map((dataUrl, i) => ({ dataUrl, source: pageSources.get(dataUrl), name: `第 ${i + 1} 頁`, unit: '頁' })));
+
+    let editingPage = null; // { index, page, unit, source, isLoaded, previous }：previous 是打開前的濾鏡和比例
 
     const getPageSource = () => ({
         file: state.currentFile,
@@ -582,11 +604,13 @@ export function initScannerApp() {
 
     // 重拍某一頁：新照片裁切、調整好，按「更新」才會換掉那一頁，位置不變
     const retakePage = index => leaveCurrentPhoto('重拍別頁', async () => {
-        const page = state.pdfPages[index], details = pageSources.get(page);
+        const { dataUrl: page, source: details, name } = getDocumentPages()[index];
+        const isCard = cardMode.isActive();
         // 重新開啟後的頁面不知道有沒有遮蓋過，也要提醒，才不會漏掉
         const note = !details ? '\n如果原本有遮蓋或浮水印，要重新加上。' : hasMarkup(details.markup) ? '\n原本的遮蓋和浮水印要重新加上。' : '';
-        const source = await askPhotoSource(`重拍第 ${index + 1} 頁。按「更新」之前，原本的頁面都還在。${note}`);
-        if (source) pickPhotos(source, { multiple: false, onPick: files => startPageRetake(page, files.slice(0, 1)) });
+        const source = await askPhotoSource(`重拍${name}。按「${isCard ? '完成' : '更新'}」之前，原本的${isCard ? name : '頁面'}都還在。${note}`);
+        if (source && isCard) cardMode.retakeSide(source, index);
+        else if (source) pickPhotos(source, { multiple: false, onPick: files => startPageRetake(page, files.slice(0, 1)) });
     });
 
     // 在多頁預覽裡加頁：一定是接在這份文件後面，不用再問是不是同一份
@@ -613,7 +637,7 @@ export function initScannerApp() {
         if (index < 0) return;
         goHome();
         editingPage = {
-            index, page, source, isLoaded: true, // 新照片走一般的裁切流程
+            index, page, unit: '頁', source, isLoaded: true, // 新照片走一般的裁切流程
             previous: { filters: filterControls.getState(), ratio: aspectRatioSelect.value }
         };
         if (source) { // 和原本那一頁用同樣的設定
@@ -626,13 +650,14 @@ export function initScannerApp() {
     }
 
     function startPageEdit(index) {
-        const page = state.pdfPages[index], source = pageSources.get(page);
+        const { dataUrl: page, source, name, unit } = getDocumentPages()[index];
         goHome();
+        if (cardMode.isActive()) cardMode.startReplacing(index);
         editingPage = {
-            index, page, source, isLoaded: false,
+            index, page, unit, source, isLoaded: false,
             previous: { filters: filterControls.getState(), ratio: aspectRatioSelect.value }
         };
-        setImagePrepStatus(`正在開啟第 ${index + 1} 頁`, '正在準備原本的照片。');
+        setImagePrepStatus(`正在開啟${name}`, '正在準備原本的照片。');
         state.currentFile = source.file;
         state.sourceImageInfo = source.imageInfo;
         setImageSourceFromFile(source.file); // 載入後由 showEditingPage() 接手
@@ -672,8 +697,9 @@ export function initScannerApp() {
 
     function failPageEdit(err) {
         console.error('無法重新調整', err);
-        backToPreview();
-        showNotice('原本的照片讀不到了，沒辦法重新調整。這一頁還在，要修改請按「重拍」。');
+        const { unit } = editingPage;
+        leavePageEdit();
+        showNotice(`原本的照片讀不到了，沒辦法重新調整。這一${unit}還在，要修改請按「重拍」。`);
     }
 
     // 下一頁要沿用的濾鏡不受影響；調整的就是最後一頁時，才接著用新的
@@ -691,14 +717,14 @@ export function initScannerApp() {
     function cancelPageEdit() {
         const isChanged = !resultSaved || (pointsDirty && currentView() === 'editor');
         return runAfterConfirm(isChanged
-            ? { message: '這一頁的修改還沒更新。放棄的話，頁面會維持原樣。', confirm: '放棄修改', cancel: '繼續編輯' } : null, backToPreview);
+            ? { message: `這一${editingPage.unit}的修改還沒更新。放棄的話，會維持原樣。`, confirm: '放棄修改', cancel: '繼續編輯' } : null, leavePageEdit);
     }
 
-    // 不修改，回到多頁預覽的那一頁
-    function backToPreview() {
+    // 不修改，回到多頁預覽的那一頁；證件回到正反面的畫面
+    function leavePageEdit() {
         const { index } = editingPage;
         goHome();
-        showPageInPreview(index);
+        if (!cardMode.isActive()) showPageInPreview(index);
     }
 
     function updateEditedPage(dataUrl) {
@@ -714,6 +740,14 @@ export function initScannerApp() {
             setPages(state.pdfPages.map((old, i) => (i === at ? dataUrl : old)));
         }
         showPageInPreview(at);
+    }
+
+    function updateEditedSide(side) {
+        const { index, page } = editingPage;
+        if (side.dataUrl !== page) cardMode.setCurrentSide(side, resultMarkup.watermark);
+        endPageEdit({ keepSettings: index === cardMode.getSides().length - 1 });
+        setResultSaved(true);
+        goHome();
     }
 
     // 頁數多時，捲到剛才那一頁；縮圖載入前不知道高度
@@ -745,7 +779,7 @@ export function initScannerApp() {
         queueBar.classList.toggle('is-hidden', view !== 'editor' || !position);
         btnSkipPhoto.classList.toggle('is-hidden', isCard || !!editingPage);
         btnRetake.textContent = editingPage ? '取消' : '換照片';
-        btnRetake.title = editingPage ? '不修改，回到多頁預覽' : '回到首頁選另一張照片';
+        btnRetake.title = editingPage ? '不修改，直接返回' : '回到首頁選另一張照片';
         document.getElementById('queueText').textContent = `${isCard ? '🪪' : '🖼️'} ${position}`;
         for (const [id, title] of [['resultTitle', '調整'], ['exportTitle', '匯出']]) {
             document.getElementById(id).textContent = position ? `${title} · ${position}` : title;
@@ -764,7 +798,7 @@ export function initScannerApp() {
         cardSideDoneBtn.classList.toggle('is-hidden', !isCard);
         if (isCard) {
             const next = SIDE_NAMES[cardMode.getNextSide()];
-            cardSideDoneBtn.textContent = `✓ ${getSideName()}完成${next ? `，接著掃${next}` : ''}`;
+            cardSideDoneBtn.textContent = editingPage ? `✓ 更新${getSideName()}` : `✓ ${getSideName()}完成${next ? `，接著掃${next}` : ''}`;
         }
     }
 
@@ -786,7 +820,7 @@ export function initScannerApp() {
             if (await openPhoto(file)) return;
             if (cardMode.isActive()) return goHome(); // 不能跳過，否則反面會被當成正面
         }
-        if (editingPage) return backToPreview(); // 重拍的照片讀不到
+        if (editingPage) return leavePageEdit(); // 重拍的照片讀不到
         if (queue.total > 1 || queue.fromPreview) finishPhoto(); // 最後一張讀不到
     }
 
@@ -893,7 +927,7 @@ export function initScannerApp() {
         if (resultMarkup.boxes.length) applied.push(`⬛ 已遮蓋 ${resultMarkup.boxes.length} 處`);
         const label = getWatermarkLabel(resultMarkup.watermark);
         if (label) applied.push(`💧 浮水印：${label}`);
-        if (wasCleared) applied.unshift(`⚠️ ${editingPage ? '換成新的範圍' : '重新裁切'}後，之前的遮蓋${label ? '' : '和浮水印'}已經清除，需要的話請重新加上。`);
+        if (wasCleared) applied.unshift(`⚠️ 裁切範圍變了，之前的遮蓋${label ? '' : '和浮水印'}已經清除，需要的話請重新加上。`);
         info.textContent = applied.join('　');
         info.className = `source-quality-note ${wasCleared ? 'warning' : 'ok'}`;
         updateResultInfo();
@@ -916,7 +950,7 @@ export function initScannerApp() {
             }
             if (markupEditor.isOpen()) return markupEditor.requestClose();
             if (closeTopPanel()) return true;
-            if (editingPage) return cancelPageEdit(); // 從多頁預覽來的，直接回到預覽
+            if (editingPage) return cancelPageEdit(); // 直接回到多頁預覽或證件正反面
             if (currentView() === 'export') {
                 showView('result');
                 return true;
@@ -1646,7 +1680,7 @@ export function initScannerApp() {
         if (editingPage && !editingPage.isLoaded) return failPageEdit('圖片載入失敗');
         await showNotice('圖片載入失敗，請重新選取照片。');
         if (cardMode.isActive()) goHome();
-        else if (editingPage) backToPreview();
+        else if (editingPage) leavePageEdit();
         else if (queue.total > 1 || queue.fromPreview) finishPhoto();
     };
 
@@ -2248,8 +2282,9 @@ export function initScannerApp() {
         const previous = cleanResult?.original;
         const sameArea = refilter && previous?.width === original.width && previous.height === original.height;
         const markup = sameArea ? resultMarkup : createEmptyMarkup();
-        // 證件的另一面沿用同樣的浮水印
-        if (!sameArea && cardMode.getWatermark()) markup.watermark = { ...cardMode.getWatermark() };
+        // 證件的另一面沿用同樣的浮水印；重新調整時沿用這一面自己的
+        const cardWatermark = cardMode.isActive() && editingPage ? resultMarkup.watermark : cardMode.getWatermark();
+        if (!sameArea && cardWatermark) markup.watermark = { ...cardWatermark };
         const markupCleared = !sameArea && (resultMarkup.boxes.length > 0 || (hasMarkup(resultMarkup) && !hasMarkup(markup)));
         const result = await renderResult(original, resultTurns, markup);
         if (isCancelled()) return;
@@ -2707,7 +2742,8 @@ export function initScannerApp() {
         const dataUrl = getResultDataUrl();
         if (!dataUrl) return;
         const { turns, original: { width, height } } = cleanResult;
-        const side = turns % 2 ? { dataUrl, width: height, height: width } : { dataUrl, width, height };
+        const side = { dataUrl, source: getPageSource(), ...(turns % 2 ? { width: height, height: width } : { width, height }) };
+        if (editingPage) return updateEditedSide(side);
         cardMode.setCurrentSide(side, resultMarkup.watermark);
         setResultSaved(true);
         const hasNextPhoto = queue.waiting.length > 0;
@@ -2880,14 +2916,7 @@ export function initScannerApp() {
                 img.src = dataUrl;
                 img.alt = `放大第 ${index + 1} 頁`;
                 img.className = 'pdf-page-image';
-                img.tabIndex = 0;
-                img.setAttribute('role', 'button');
-                img.addEventListener('click', () => openResultViewer(dataUrl, undefined, index));
-                img.addEventListener('keydown', (e) => {
-                    if (e.key !== 'Enter' && e.key !== ' ') return;
-                    e.preventDefault();
-                    img.click();
-                });
+                makeImageButton(img, () => openResultViewer(dataUrl, undefined, index));
 
                 const pageNum = document.createElement('div');
                 pageNum.style.display = 'flex';

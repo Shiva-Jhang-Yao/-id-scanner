@@ -331,6 +331,7 @@ button, label, select, input { touch-action: manipulation; }
 .card-side-picture span { opacity: 0.4; }
 .card-side-picture img {
     display: none;
+    cursor: zoom-in;
     max-width: 100%;
     max-height: 100%;
 }
@@ -338,7 +339,20 @@ button, label, select, input { touch-action: manipulation; }
     border: 3px solid var(--color-primary);
 }
 .card-side.is-current .card-side-picture span { opacity: 1; }
-.card-side.is-filled .card-side-picture { border-style: solid; }
+.card-side.is-filled .card-side-picture { position: relative; border-style: solid; }
+.card-side.is-filled .card-side-picture::after { /* 提示圖片可以點 */
+    content: '🔍';
+    position: absolute;
+    right: 4px;
+    bottom: 4px;
+    width: 28px;
+    border-radius: 50%;
+    background: rgba(0, 0, 0, 0.6);
+    font-size: 0.85rem;
+    line-height: 28px;
+    text-align: center;
+    pointer-events: none;
+}
 .card-side.is-filled .card-side-picture span { display: none; }
 .card-side.is-filled .card-side-picture img { display: block; }
 .card-side-label {
@@ -1038,7 +1052,8 @@ body.preview-open #appToast { bottom: calc(16px + env(safe-area-inset-bottom)); 
     width: 100%;
     cursor: zoom-in;
 }
-.pdf-page-image:focus-visible {
+.pdf-page-image:focus-visible,
+.card-side-picture img:focus-visible {
     outline: 3px solid var(--color-accent-text);
     outline-offset: -3px;
 }

@@ -209,3 +209,15 @@ export function loadOpenCv(src, { onReady, onError, onSlow, slowMs = 30000 } = {
     };
     document.head.appendChild(script);
 }
+
+// 讓圖片像按鈕一樣可以點，也可以用鍵盤操作
+export function makeImageButton(image, onClick) {
+    image.tabIndex = 0;
+    image.setAttribute('role', 'button');
+    image.addEventListener('click', onClick);
+    image.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter' && e.key !== ' ') return;
+        e.preventDefault();
+        image.click();
+    });
+}

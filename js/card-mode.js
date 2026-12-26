@@ -1,17 +1,18 @@
 import { isCardShaped } from './pdf-export.js';
-import { runAfterConfirm } from './ui.js';
+import { makeImageButton, runAfterConfirm } from './ui.js';
 
 // 證件正反面模式：引導使用者先掃正面、再掃反面，最後排在同一張 A4。
 // 兩面分開存放，不會和「多頁文件」混在一起。
 //
-// - pickPhoto(source)：打開相機或相簿，source 是 'camera' | 'gallery'
+// - pickPhoto(source, side)：打開相機或相簿，source 是 'camera' | 'gallery'；side 是要重拍的那一面，沒有是 null
+// - onView(index)：點了某一面的圖片，放大檢視
 // - onStart() / onExit()：進入或離開時切換畫面
 // - 匯出由呼叫端處理，完成後呼叫 markExported()
 // - onChange(sides, details)：掃好的內容有變，讓呼叫端暫存；沒有需要留的內容時 sides 是空陣列。
 //   暫存的內容用 restore(sides, details) 還原
 export const SIDE_NAMES = ['正面', '反面'];
 
-export function createCardMode({ pickPhoto, onStart, onExit, onChange }) {
+export function createCardMode({ pickPhoto, onView, onStart, onExit, onChange }) {
     const byId = id => document.getElementById(id);
     const card = byId('cardModeCard');
     const slots = [...card.querySelectorAll('.card-side')].map(element => ({
@@ -21,8 +22,8 @@ export function createCardMode({ pickPhoto, onStart, onExit, onChange }) {
     }));
 
     let active = false;
-    let sides;     // [正面, 反面]：{ dataUrl, width, height } 或 null
-    let replacing; // 正在重拍哪一面；null = 接著掃還沒有的那一面
+    let sides;     // [正面, 反面]：{ dataUrl, width, height, source } 或 null。source 用來重新調整，暫存還原的沒有
+    let replacing; // 正在重拍或重新調整哪一面；null = 接著掃還沒有的那一面
     let source;    // 上一次用相機還是相簿
     let frontOnly; // 使用者選了不用反面
     let exported;
@@ -69,7 +70,7 @@ export function createCardMode({ pickPhoto, onStart, onExit, onChange }) {
         });
         const notCards = SIDE_NAMES.filter((_, i) => sides[i] && !isCardShaped(sides[i]));
         const warning = byId('cardModeWarning');
-        warning.textContent = notCards.length ? `⚠️ ${notCards.join('和')}不像證件或名片的比例，會縮小到卡片大小。範圍抓錯的話可以重拍。` : '';
+        warning.textContent = notCards.length ? `⚠️ ${notCards.join('和')}不像證件或名片的比例，會縮小到卡片大小。抓錯的話，點圖片重新調整。` : '';
         warning.style.display = notCards.length ? 'block' : 'none';
         byId('cardCapture').classList.toggle('is-hidden', ready);
         byId('cardExport').classList.toggle('is-hidden', !ready);
@@ -82,7 +83,7 @@ export function createCardMode({ pickPhoto, onStart, onExit, onChange }) {
     function pick(nextSource, side = null) {
         source = nextSource;
         replacing = side;
-        pickPhoto(source);
+        pickPhoto(source, sides[side] ?? null);
     }
 
     function start() {
@@ -117,7 +118,10 @@ export function createCardMode({ pickPhoto, onStart, onExit, onChange }) {
     byId('cardExitBtn').addEventListener('click', requestExit);
     byId('cardCameraBtn').addEventListener('click', () => pick('camera'));
     byId('cardGalleryBtn').addEventListener('click', () => pick('gallery'));
-    slots.forEach(({ button }, i) => button.addEventListener('click', () => pick(source, i)));
+    slots.forEach(({ button, image }, i) => {
+        button.addEventListener('click', () => pick(source, i));
+        makeImageButton(image, () => onView(i));
+    });
     byId('cardFrontOnlyBtn').addEventListener('click', () => {
         frontOnly = true;
         notifyChange();
@@ -143,6 +147,8 @@ export function createCardMode({ pickPhoto, onStart, onExit, onChange }) {
         getSides,
         // 相簿最多可以選幾張
         getOpenCount: () => (replacing === null ? sides.filter(side => !side).length : 1),
+        retakeSide: (nextSource, index) => pick(nextSource, index),
+        startReplacing: (index) => { replacing = index; },
         cancelReplacing: () => { replacing = null; },
         getWatermark: () => watermark,
         setCurrentSide(side, usedWatermark) {
