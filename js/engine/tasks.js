@@ -9,12 +9,22 @@ export function createTasks(cv) {
     let photo = null;
     let detectionId = 0;
 
+    // 裁切途中要等照片解碼；依序執行，才不會用到已經換掉的照片
+    let previous = Promise.resolve();
+    function inOrder(task) {
+        const result = previous.then(task);
+        previous = result.catch(() => {});
+        return result;
+    }
+
     return {
         setPhoto({ image }) {
             detectionId++; // 還在抓上一張的邊：停下來
-            cropper.clear();
-            photo?.close?.();
-            photo = image;
+            return inOrder(() => {
+                cropper.clear();
+                photo?.close?.();
+                photo = image;
+            });
         },
         // 回傳 { quad, score, method }，找不到時是 null
         detect(options) {
@@ -36,7 +46,17 @@ export function createTasks(cv) {
                 return snapped;
             });
         },
-        crop: params => cropper.crop(photo, params),
+        // 優先從原始照片裁切，文字比較清楚；讀不到時用縮小的照片
+        crop: ({ original, working, filters }) => inOrder(async () => {
+            if (original) {
+                try {
+                    return await cropper.crop(photo, original, filters);
+                } catch (err) {
+                    console.warn('無法從原始照片裁切，改用縮小的照片', err);
+                }
+            }
+            return cropper.crop(photo, working, filters);
+        }),
         findText({ image }) {
             try {
                 return findTextRegions(cv, image);

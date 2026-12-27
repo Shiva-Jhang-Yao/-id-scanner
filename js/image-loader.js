@@ -1,9 +1,3 @@
-export function canvasToBlobAsync(canvas, type = 'image/jpeg', quality = 0.95) {
-    return new Promise(resolve => {
-        canvas.toBlob(resolve, type, quality);
-    });
-}
-
 function loadImageFromObjectUrl(url) {
     return new Promise((resolve, reject) => {
         const image = new Image();
@@ -13,12 +7,14 @@ function loadImageFromObjectUrl(url) {
     });
 }
 
-// 解碼照片並依 EXIF 轉正。優先用 createImageBitmap；不支援時退回 <img>（瀏覽器會自動轉正）
-async function decodePhoto(file) {
+// 解碼照片並依 EXIF 轉正。優先用 createImageBitmap；不支援時退回 <img>（瀏覽器會自動轉正）。
+// 用完要呼叫 close?.()，手機照片解碼後有幾十 MB
+export async function decodePhoto(file) {
     if (typeof createImageBitmap === 'function') {
         try {
             return await createImageBitmap(file, { imageOrientation: 'from-image' });
         } catch (err) {
+            if (typeof Image === 'undefined') throw err; // 背景執行緒沒有 <img>
             console.warn('createImageBitmap 失敗，改用 <img> 讀取', err);
         }
     }
@@ -30,41 +26,18 @@ async function decodePhoto(file) {
     }
 }
 
-// 照片太大時直接從解碼結果縮小，不先轉存成整張大圖：手機照片動輒上千萬畫素，多轉一次就要好幾秒
-export async function prepareImageFile(file, {
-    getSourceImageMaxDimension,
-    setStatus,
-    waitForPaint,
-    formatDimensions
-}) {
-    const photo = await decodePhoto(file);
-    try {
-        const { width: originalWidth, height: originalHeight } = photo;
-        const maxSourceDim = getSourceImageMaxDimension(originalWidth, originalHeight);
-        const ratio = Math.min(1, maxSourceDim / Math.max(originalWidth, originalHeight));
-        const sourceImageInfo = {
-            originalWidth,
-            originalHeight,
-            workingWidth: Math.round(originalWidth * ratio),
-            workingHeight: Math.round(originalHeight * ratio),
-            maxSourceDim,
-            wasPreScaled: ratio < 1
-        };
-        if (ratio === 1) return { file, sourceImageInfo };
+// 複製一份照片檔：裁切、重新調整時都要再讀一次，手機上選取的檔案過一陣子可能就讀不到了
+export async function keepPhotoFile(file) {
+    return new File([await file.arrayBuffer()], file.name, { type: file.type });
+}
 
-        setStatus('正在最佳化圖片', `原始尺寸 ${formatDimensions(originalWidth, originalHeight)}，正在縮小到手機較穩定的處理尺寸。`);
-        await waitForPaint();
-
-        const canvas = document.createElement('canvas');
-        canvas.width = sourceImageInfo.workingWidth;
-        canvas.height = sourceImageInfo.workingHeight;
-        const ctx = canvas.getContext('2d');
-        ctx.imageSmoothingQuality = 'high'; // 縮小好幾倍時，細字才不會出現鋸齒
-        ctx.drawImage(photo, 0, 0, canvas.width, canvas.height);
-        const blob = await canvasToBlobAsync(canvas, 'image/jpeg', 0.95);
-        if (!blob) throw new Error('圖片預縮放失敗');
-        return { file: new File([blob], file.name, { type: 'image/jpeg' }), sourceImageInfo };
-    } finally {
-        photo.close?.(); // 立刻釋放整張大圖的記憶體
-    }
+// 照片很大時，調整和抓邊用縮小的版本（長邊最多 maxDimension），裁切才讀原始照片
+export function getPhotoInfo({ width, height }, maxDimension) {
+    const ratio = Math.min(1, maxDimension / Math.max(width, height));
+    return {
+        originalWidth: width,
+        originalHeight: height,
+        workingWidth: Math.round(width * ratio),
+        workingHeight: Math.round(height * ratio)
+    };
 }

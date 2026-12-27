@@ -3,10 +3,11 @@ import {
     askChoice, askConfirm, closeChoice, dismissToastAction, hideStatusPanel, isChoiceOpen, makeImageButton,
     runAfterConfirm, setStatusPanel, showNotice, showToast, waitForPaint
 } from './ui.js';
-import { prepareImageFile } from './image-loader.js';
+import { decodePhoto, getPhotoInfo, keepPhotoFile } from './image-loader.js';
 import { getJsPdfConstructor, loadImageFromDataUrl, isCardShaped, createA4Pdf, createCardSheetPdf } from './pdf-export.js';
 import { detectAspectRatio, getCropGeometry, getCutOffSides, orderCorners } from './aspect-ratio.js';
 import { createEngine } from './engine/index.js';
+import { drawTurned } from './engine/pixels.js';
 import { createFilterControls } from './filter-controls.js';
 import { createDraftStore } from './draft-store.js';
 import { compressImage, compressImages, createQualityPicker, getDataUrlBytes } from './export-quality.js';
@@ -667,7 +668,7 @@ export function initScannerApp() {
         await openNextPhoto();
     }
 
-    function startPageEdit(index) {
+    async function startPageEdit(index) {
         const { dataUrl: page, source, name, unit } = getDocumentPages()[index];
         goHome();
         if (cardMode.isActive()) cardMode.startReplacing(index);
@@ -678,7 +679,14 @@ export function initScannerApp() {
         setImagePrepStatus(`正在開啟${name}`, '正在準備原本的照片。');
         state.currentFile = source.file;
         state.sourceImageInfo = source.imageInfo;
-        openImageFile(source.file, source.photoTurns); // 載入後由 showEditingPage() 接手
+        const id = ++prepareId;
+        try {
+            const image = await decodePhoto(source.file);
+            if (id !== prepareId) return image.close?.();
+            await showPhoto(image, source.photoTurns); // 載入後由 showEditingPage() 接手
+        } catch (err) {
+            if (id === prepareId) failPageEdit(err);
+        }
     }
 
     async function showEditingPage(isStale) {
@@ -1072,34 +1080,15 @@ export function initScannerApp() {
     }
     updateShareButtons();
 
-    // 照片的像素放在 #canvas（含旋轉），載入後就不再重畫；imageObj 只用來解碼
-    const imageObj = new Image();
+    // 調整用的照片（含旋轉）放在 #canvas，載入後就不再重畫；裁切時才讀原始照片
     let photoId = 0;     // 每換一張或旋轉就加一；0 = 還沒有照片
     let photoTurns = 0;  // 順時針轉了幾次 90 度
 
-    function revokeCurrentImageObjectUrl() {
-        if (!state.currentImageObjectUrl) return;
-        URL.revokeObjectURL(state.currentImageObjectUrl);
-        state.currentImageObjectUrl = null;
-    }
-
-    function openImageFile(file, turns = 0) {
-        const nextUrl = URL.createObjectURL(file);
-        revokeCurrentImageObjectUrl();
-        state.currentImageObjectUrl = nextUrl;
-        photoTurns = turns;
-        imageObj.src = nextUrl;
-    }
-
-    // 把圖片畫到 #canvas，turns 為順時針轉幾次 90 度
-    function drawPhoto(image, turns) {
-        const { width, height } = image, isSideways = turns % 2 === 1;
-        canvas.width = isSideways ? height : width;
-        canvas.height = isSideways ? width : height;
-        photoCtx.translate(canvas.width / 2, canvas.height / 2);
-        photoCtx.rotate(turns * Math.PI / 2);
-        photoCtx.drawImage(image, -width / 2, -height / 2);
-        photoCtx.setTransform(1, 0, 0, 1, 0, 0);
+    // 把照片畫到 #canvas；width、height 是轉完之後的大小
+    function drawPhoto(image, width, height, turns) {
+        Object.assign(canvas, { width, height });
+        photoCtx.imageSmoothingQuality = 'high'; // 縮小好幾倍時，細字才不會出現鋸齒
+        drawTurned(photoCtx, image, width, height, turns);
         photoId++;
         engine.setPhoto(canvas);
     }
@@ -1108,17 +1097,37 @@ export function initScannerApp() {
         return `${Math.round(width)} x ${Math.round(height)}`;
     }
 
-    // 照片長邊最多用幾像素處理；800 萬畫素（3264 × 2448）和更大的照片用同樣的標準
+    // 調整用的照片長邊最多幾像素；800 萬畫素（3264 × 2448）和更大的照片用同樣的標準
+    const hasLittleMemory = (Number(navigator.deviceMemory) || 4) < 4;
     function getSourceImageMaxDimension() {
-        const deviceMemory = Number(navigator.deviceMemory) || 4;
-        if (deviceMemory >= 4) return 3000;
-        return ['1.414', '0'].includes(aspectRatioSelect.value) ? 2400 : 2000; // 手機記憶體少，只有 A4 才用大一點
+        if (!hasLittleMemory) return 3000;
+        return ['1.414', '0'].includes(aspectRatioSelect.value) ? 2400 : 2000; // 只有 A4 才用大一點
+    }
+
+    // 從原始照片裁切時的範圍；和用調整用的照片差不多，或手機記憶體可能不夠時回傳 null
+    const MAX_ORIGINAL_PIXELS = 30_000_000; // 手機常見的 1200 萬、2400 萬畫素都可以；4800 萬解碼後要 200 MB
+    const MAX_RESULT_SIDE = 3508; // A4 用 300 dpi 列印的長邊；再大只會讓檔案變大
+    function getOriginalArea(ratio) {
+        const { originalWidth, originalHeight, workingWidth } = state.sourceImageInfo;
+        if (hasLittleMemory || originalWidth * originalHeight > MAX_ORIGINAL_PIXELS) return null;
+        const [width, height] = photoTurns % 2 ? [originalHeight, originalWidth] : [originalWidth, originalHeight];
+        const enlarge = scale => getCropGeometry(points.map(p => ({ x: p.x * width / canvas.width * scale, y: p.y * height / canvas.height * scale })),
+            width * scale, height * scale, ratio);
+        const full = enlarge(1);
+        const scale = Math.min(1, MAX_RESULT_SIDE / Math.max(full.width, full.height));
+        if (scale * originalWidth < workingWidth * 1.05) return null;
+        return {
+            file: state.currentFile, fileWidth: originalWidth, fileHeight: originalHeight,
+            photoWidth: width * scale, photoHeight: height * scale, turns: photoTurns,
+            ...enlarge(scale)
+        };
     }
 
     function getSourceQualityMessage() {
-        if (!state.sourceImageInfo || !state.sourceImageInfo.wasPreScaled) return '';
+        const { originalWidth, workingWidth } = state.sourceImageInfo || {};
+        if (!hasLittleMemory || originalWidth === workingWidth) return '';
 
-        return `照片較大，已縮小到 ${formatDimensions(state.sourceImageInfo.workingWidth, state.sourceImageInfo.workingHeight)} 處理。`;
+        return `照片較大，已縮小到 ${formatDimensions(canvas.width, canvas.height)} 處理。`;
     }
 
     function updateSourceQualityNotice() {
@@ -1556,18 +1565,20 @@ export function initScannerApp() {
     // 還在分析時就換了下一張或回首頁：舊的流程要停下來，不能改到新照片的狀態
     let imageLoadId = 0;
     let frameEdits = 0; // 使用者移動角點的次數；抓邊或吸附途中有變動，就不能蓋掉
-    imageObj.onload = async () => {
+    // 開始調整解碼好的照片。會釋放 image
+    async function showPhoto(image, turns = 0) {
         const loadId = ++imageLoadId;
         const isStale = () => loadId !== imageLoadId;
-        revokeCurrentImageObjectUrl();
         resultTurns = 0;
 
         setImagePrepStatus('正在開啟編輯器', '正在建立裁切框與檢查圖片品質。');
         await waitForPaint();
-        if (isStale()) return;
+        if (isStale()) return image.close?.();
 
-        drawPhoto(imageObj, photoTurns);
-        imageObj.removeAttribute('src'); // 像素已經在 #canvas，釋放解碼後的圖
+        const { workingWidth, workingHeight } = state.sourceImageInfo;
+        photoTurns = turns;
+        drawPhoto(image, ...(turns % 2 ? [workingHeight, workingWidth] : [workingWidth, workingHeight]), turns);
+        image.close?.();
         hideMagnifier();
         pointsDirty = false;
         if (editingPage && !editingPage.isLoaded) return showEditingPage(isStale);
@@ -1619,19 +1630,9 @@ export function initScannerApp() {
             setDetectionFailed(!autoDetected);
             finishImageAnalysisStatus(autoDetected ? getDetectedMessage() : '圖片已載入，可以手動調整角點。');
         }
-    };
+    }
 
-    imageObj.onerror = async () => {
-        hideImagePrepStatus();
-        hideImageAnalysisStatus();
-        if (editingPage && !editingPage.isLoaded) return failPageEdit('圖片載入失敗');
-        await showNotice('圖片載入失敗，請重新選取照片。');
-        if (cardMode.isActive()) goHome();
-        else if (editingPage) leavePageEdit();
-        else if (queue.total > 1 || queue.fromPreview) finishPhoto();
-    };
-
-    // 處理照片選擇的共用邏輯 (加入記憶體防護預縮放)
+    // 處理照片選擇的共用邏輯
     const handleFileSelect = async (e) => {
         const files = [...e.target.files], fromCamera = e.target === cameraInput;
         e.target.value = ''; // 重複選取同一張照片也能觸發更新
@@ -1639,6 +1640,17 @@ export function initScannerApp() {
         usePhotos = null;
         if (files.length) await (onPick ? onPick(files, { fromCamera }) : openPhotos(files, { fromCamera }));
     };
+
+    async function failOpenPhoto(err) {
+        console.error('開啟編輯器失敗', err);
+        hideImagePrepStatus();
+        hideImageAnalysisStatus();
+        await showNotice('照片無法開啟，請重新選取照片。');
+        if (cardMode.isActive()) goHome();
+        else if (editingPage) leavePageEdit();
+        else if (queue.total > 1 || queue.fromPreview) finishPhoto();
+        else goHome();
+    }
 
     // 回傳是否成功（途中離開也算，因為不需要再處理）
     let prepareId = 0;
@@ -1652,21 +1664,22 @@ export function initScannerApp() {
         await waitForPaint();
 
         try {
-            const result = await prepareImageFile(file, {
-                getSourceImageMaxDimension,
-                setStatus: setImagePrepStatus,
-                waitForPaint,
-                formatDimensions
-            });
-            if (id !== prepareId) return true;
-            state.sourceImageInfo = result.sourceImageInfo;
-            state.currentFile = result.file;
+            const kept = await keepPhotoFile(file);
+            const image = await decodePhoto(kept);
+            if (id !== prepareId) {
+                image.close?.();
+                return true;
+            }
+            state.sourceImageInfo = getPhotoInfo(image, getSourceImageMaxDimension());
+            state.currentFile = kept;
             // 同一份文件的每一頁、證件的正反面用同樣的濾鏡；換一份文件就重置，除非使用者指定沿用
             const isNextPage = isCard ? cardMode.getSides().length > 0
                 : !!editingPage || isAddingToDocument() || queue.total - queue.waiting.length > 1;
             const keepFilters = isNextPage || document.getElementById('chkKeepFilters').checked;
             if (!keepFilters) filterControls.reset();
-            openImageFile(state.currentFile);
+            showPhoto(image).catch((err) => {
+                if (id === prepareId) return failOpenPhoto(err);
+            });
             return true;
         } catch (err) {
             if (id !== prepareId) return true;
@@ -1747,20 +1760,12 @@ export function initScannerApp() {
         const copy = Object.assign(document.createElement('canvas'), { width: canvas.width, height });
         copy.getContext('2d', { willReadFrequently: true }).drawImage(canvas, 0, 0);
         photoTurns = (photoTurns + 1) % 4;
-        drawPhoto(copy, 1);
+        drawPhoto(copy, copy.height, copy.width, 1);
 
         // 框和每一步調整都跟著照片轉，不用重新抓邊
         const turn = quad => quad.map(({ x, y }) => ({ x: height - y, y: x }));
         points = turn(points);
         pointsHistory = pointsHistory.map(turn);
-        if (state.sourceImageInfo) {
-            const { originalWidth, originalHeight, workingWidth, workingHeight } = state.sourceImageInfo;
-            state.sourceImageInfo = {
-                ...state.sourceImageInfo,
-                originalWidth: originalHeight, originalHeight: originalWidth,
-                workingWidth: workingHeight, workingHeight: workingWidth
-            };
-        }
         resultTurns = 0;
         selectHandle();
         hideSnapToast();
@@ -2186,8 +2191,13 @@ export function initScannerApp() {
 
     // 本次裁切的所有參數
     function collectProcessParams() {
+        const ratio = getSelectedAspectRatio();
         return {
-            ...getCropGeometry(points, canvas.width, canvas.height, getSelectedAspectRatio()),
+            working: {
+                photoWidth: canvas.width, photoHeight: canvas.height, turns: 0,
+                ...getCropGeometry(points, canvas.width, canvas.height, ratio)
+            },
+            original: getOriginalArea(ratio),
             filters: filterControls.getParams()
         };
     }

@@ -67,6 +67,7 @@ async function startOnMainThread() {
 export function createEngine({ onReady, onSlow, onError }) {
     let isReady = false;
     let failures = 0;
+    let avoidOriginal = false;
     let photo = null;           // 目前的照片（canvas）
     let backend = null;         // 啟動中或執行中的引擎（Promise）
     let photoSent = null;       // 照片已經交給哪一個引擎：{ backend, photo, done }
@@ -98,10 +99,10 @@ export function createEngine({ onReady, onSlow, onError }) {
 
     // 執行失敗（例如記憶體不足）時重新啟動引擎再試一次；連背景都不行才換成主緒
     async function run(perform) {
-        for (;;) {
+        for (let isRetry = false; ; isRetry = true) {
             const starting = backend, current = await starting;
             try {
-                return await perform(current);
+                return await perform(current, isRetry);
             } catch (err) {
                 if (backend !== starting) continue; // 其他工作已經重新啟動了
                 if (++failures > 2) throw err;
@@ -111,18 +112,22 @@ export function createEngine({ onReady, onSlow, onError }) {
             }
         }
     }
-    const runOnPhoto = (type, payload) => run(async (current) => {
+    const runOnPhoto = (type, getPayload) => run(async (current, isRetry) => {
         await sendPhoto(current);
-        return current.run(type, payload);
+        return current.run(type, getPayload(isRetry));
     });
 
     return {
         get isReady() { return isReady; },
         // 換了照片或旋轉後呼叫；真的用到時才交給引擎
         setPhoto(canvas) { photo = { canvas }; },
-        detect: options => runOnPhoto('detect', options),
-        snap: options => runOnPhoto('snap', options),
-        crop: params => runOnPhoto('crop', params),
+        detect: options => runOnPhoto('detect', () => options),
+        snap: options => runOnPhoto('snap', () => options),
+        // 失敗過就不再讀原始照片，可能是記憶體不夠
+        crop: params => runOnPhoto('crop', (isRetry) => {
+            if (isRetry) avoidOriginal = true;
+            return avoidOriginal ? { ...params, original: null } : params;
+        }),
         findText: image => run(async (current) => {
             const copy = await current.getImage(image);
             return current.run('findText', { image: copy }, copy === image ? [] : [copy]);

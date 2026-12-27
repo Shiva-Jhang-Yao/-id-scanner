@@ -238,19 +238,3 @@ test('品質提醒：自己調整框之後，用新的範圍重新檢查', async
     await page.mouse.up();
     await expect(notice(page)).toContainText('偏糊');
 });
-
-for (const [name, width, height, expected] of [['800 萬畫素', 2448, 3264, '2250 x 3000'], ['1200 萬畫素', 3024, 4032, '2250 x 3000'], ['小照片', 1500, 2000, '']]) {
-    test(`照片大小：${name}`, async ({ page }) => {
-        await openApp(page);
-        const base64 = await page.evaluate(([width, height]) => {
-            const canvas = Object.assign(document.createElement('canvas'), { width, height }), ctx = canvas.getContext('2d');
-            ctx.fillStyle = '#444';
-            ctx.fillRect(0, 0, width, height);
-            ctx.fillStyle = '#eee';
-            ctx.fillRect(width * 0.1, height * 0.1, width * 0.8, height * 0.8);
-            return canvas.toDataURL('image/jpeg', 0.9).split(',')[1];
-        }, [width, height]);
-        await loadPhoto(page, Buffer.from(base64, 'base64'));
-        await expect(page.locator('#sourceImageNotice')).toContainText(expected);
-    });
-}
