@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { CARD, createPhoto, crop, loadPhoto, openApp, readRegion, resultSrc, scan, watchPage } from './helpers.js';
+import { CARD, createPhoto, crop, loadCv, loadPhoto, openApp, readRegion, resultSrc, scan, watchPage } from './helpers.js';
 import { SCENES, drawScene } from './scenes.js';
 
 test.beforeEach(({ page }) => openApp(page));
@@ -32,6 +32,7 @@ test('裁切：手動選擇比例優先於自動判斷', async ({ page }) => {
 });
 
 test('裁切：圓角證件的四角塗白，邊緣不留桌面細線', async ({ page }) => {
+    await loadCv(page); // drawScene 要用
     const photo = await page.evaluate(({ scene, source }) => {
         const { canvas } = new Function(`return ${source}`)()(scene);
         return canvas.toDataURL('image/jpeg', 0.95).split(',')[1];

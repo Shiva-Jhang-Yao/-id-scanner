@@ -13,8 +13,6 @@
     <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png">
     <link rel="apple-touch-icon" sizes="192x192" href="./icon-192.png">
     <link rel="stylesheet" href="./css/styles.css">
-    <!-- 影像引擎由 js/app.js 載入；這裡先預抓，縮短等待 -->
-    <link rel="preload" as="script" href="./vendor/opencv-4.8.0.js">
 </head>
 <body class="home-active">
 <main>
@@ -46,7 +44,7 @@
             <div class="band-row band-notes">
                 <span class="privacy-note">照片只在手機裡處理，不會上傳</span>
                 <div class="version-badge">
-                    v2.29.0
+                    v2.30.0
                 </div>
             </div>
         </header>
@@ -207,6 +205,7 @@
         </div>
         <div class="canvas-container">
             <canvas id="canvas"></canvas>
+            <canvas id="cropOverlay" class="crop-overlay" aria-hidden="true"></canvas>
             <canvas id="magnifier" class="magnifier is-hidden" aria-hidden="true"></canvas>
             <button id="btnResetZoom" class="reset-zoom is-hidden" type="button">還原大小</button>
             <div id="imageAnalysisStatus" class="task-status" role="status" aria-live="polite" aria-hidden="true">
@@ -262,7 +261,7 @@
                 </svg>
                 <span>旋轉</span>
             </button>
-            <button id="processBtn" class="button-process icon-text-btn">
+            <button id="processBtn" class="button-process icon-text-btn" disabled>
                 <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <path d="M8 4H4v4"/>
                     <path d="M20 8V4h-4"/>
@@ -611,9 +610,6 @@
             <button id="editPageBtn" class="viewer-action button-primary" type="button">重新調整</button>
         </div>
     </div>
-
-    <!-- 供 OpenCV.js 進行背景運算的隱藏畫布 -->
-    <canvas id="offscreenCanvas" class="offscreen-canvas"></canvas>
 
 </main>
     <script type="module" src="./js/app.js"></script>

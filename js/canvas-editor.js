@@ -6,9 +6,7 @@ import {
 import { prepareImageFile } from './image-loader.js';
 import { getJsPdfConstructor, loadImageFromDataUrl, isCardShaped, createA4Pdf, createCardSheetPdf } from './pdf-export.js';
 import { detectAspectRatio, getCropGeometry, getCutOffSides, orderCorners } from './aspect-ratio.js';
-import { disposeCvResources } from './detection/opencv.js';
-import { detectDocument, snapCorner } from './detection/document-detector.js';
-import './image-filters.js';
+import { createEngine } from './engine/index.js';
 import { createFilterControls } from './filter-controls.js';
 import { createDraftStore } from './draft-store.js';
 import { compressImage, compressImages, createQualityPicker, getDataUrlBytes } from './export-quality.js';
@@ -31,7 +29,8 @@ export function initScannerApp() {
     const uploadCard = document.getElementById('uploadCard');
     const editorCard = document.getElementById('editorCard');
     const canvas = document.getElementById('canvas');
-    const ctx = canvas.getContext('2d');
+    const photoCtx = canvas.getContext('2d', { willReadFrequently: true }); // 照片只畫一次，之後常要讀取像素
+    const engine = createEngine({ onReady: onEngineReady, onSlow: onEngineSlow, onError: onEngineError });
     const processBtn = document.getElementById('processBtn');
     // resetBtn 已移除 (主畫面不再有濾鏡重置按鈕)
     const loading = document.getElementById('loading');
@@ -109,14 +108,12 @@ export function initScannerApp() {
                     b.setAttribute('aria-checked', String(isActive));
                 });
                 currentDetectionAlgo = algo;
-                if (!imageObj.width) return;
+                if (!photoId) return;
                 setImageAnalysisStatus('正在重新偵測', `改用「${btn.textContent}」重新抓邊。`);
                 await waitForPaint();
                 const ok = await runDetectionByAlgo(algo);
                 if (ok) {
-                    pointsDirty = false;
-                    savePointsState();
-                    setDetectionFailed(false);
+                    acceptDetection();
                     finishImageAnalysisStatus('已重新抓邊。');
                 } else {
                     finishImageAnalysisStatus('這個方式找不到明顯的邊緣，範圍沒有改變。可以試試其他方式，或直接拖曳角點。');
@@ -606,6 +603,7 @@ export function initScannerApp() {
     const getPageSource = () => ({
         file: state.currentFile,
         imageInfo: state.sourceImageInfo,
+        photoTurns,
         points: points.map(point => ({ ...point })),
         ratio: aspectRatioSelect.value,
         filters: appliedFilters,
@@ -680,7 +678,7 @@ export function initScannerApp() {
         setImagePrepStatus(`正在開啟${name}`, '正在準備原本的照片。');
         state.currentFile = source.file;
         state.sourceImageInfo = source.imageInfo;
-        setImageSourceFromFile(source.file); // 載入後由 showEditingPage() 接手
+        openImageFile(source.file, source.photoTurns); // 載入後由 showEditingPage() 接手
     }
 
     async function showEditingPage(isStale) {
@@ -869,6 +867,7 @@ export function initScannerApp() {
     let resultTurns = 0;    // 順時針轉了幾次 90 度；同一張照片重新裁切時沿用
     let resultMarkup = createEmptyMarkup();
     const markupEditor = createMarkupEditor({
+        engine,
         onToggle: () => syncBackNavigation(),
         onApply: async ({ markup, blob }) => {
             const dataUrl = blob ? await blobToDataURL(blob) : cleanResult.dataUrl;
@@ -1073,7 +1072,10 @@ export function initScannerApp() {
     }
     updateShareButtons();
 
-    let imageObj = new Image();
+    // 照片的像素放在 #canvas（含旋轉），載入後就不再重畫；imageObj 只用來解碼
+    const imageObj = new Image();
+    let photoId = 0;     // 每換一張或旋轉就加一；0 = 還沒有照片
+    let photoTurns = 0;  // 順時針轉了幾次 90 度
 
     function revokeCurrentImageObjectUrl() {
         if (!state.currentImageObjectUrl) return;
@@ -1081,16 +1083,25 @@ export function initScannerApp() {
         state.currentImageObjectUrl = null;
     }
 
-    function setImageSourceFromFile(file) {
+    function openImageFile(file, turns = 0) {
         const nextUrl = URL.createObjectURL(file);
         revokeCurrentImageObjectUrl();
         state.currentImageObjectUrl = nextUrl;
+        photoTurns = turns;
         imageObj.src = nextUrl;
     }
 
-    function setImageSourceFromDataUrl(dataUrl) {
-        revokeCurrentImageObjectUrl();
-        imageObj.src = dataUrl;
+    // 把圖片畫到 #canvas，turns 為順時針轉幾次 90 度
+    function drawPhoto(image, turns) {
+        const { width, height } = image, isSideways = turns % 2 === 1;
+        canvas.width = isSideways ? height : width;
+        canvas.height = isSideways ? width : height;
+        photoCtx.translate(canvas.width / 2, canvas.height / 2);
+        photoCtx.rotate(turns * Math.PI / 2);
+        photoCtx.drawImage(image, -width / 2, -height / 2);
+        photoCtx.setTransform(1, 0, 0, 1, 0, 0);
+        photoId++;
+        engine.setPhoto(canvas);
     }
 
     function formatDimensions(width, height) {
@@ -1119,15 +1130,15 @@ export function initScannerApp() {
 
     // 抓到邊之後只檢查框內：桌面太亮、太暗或很清楚，都和文件無關
     function analyzeImageQuality(quad = null) {
-        if (!imageObj.width || !imageObj.height) return [];
+        if (!photoId) return [];
 
         const issues = [];
-        const { blurSigma, mean, clipped, darkest, brightest } = analyzeRegion(imageObj, imageObj.width, imageObj.height, quad);
-        const minSide = Math.min(imageObj.width, imageObj.height);
-        const maxSide = Math.max(imageObj.width, imageObj.height);
+        const { blurSigma, mean, clipped, darkest, brightest } = analyzeRegion(canvas, canvas.width, canvas.height, quad);
+        const minSide = Math.min(canvas.width, canvas.height);
+        const maxSide = Math.max(canvas.width, canvas.height);
 
         if (maxSide < 1200 || minSide < 700) {
-            issues.push(`解析度偏低 (${formatDimensions(imageObj.width, imageObj.height)})，細字或 A4 文件可能不清楚。`);
+            issues.push(`解析度偏低 (${formatDimensions(canvas.width, canvas.height)})，細字或 A4 文件可能不清楚。`);
         }
         if (blurSigma !== null && blurSigma >= 3) {
             issues.push('照片明顯偏糊，建議重拍並保持手機穩定。');
@@ -1170,15 +1181,15 @@ export function initScannerApp() {
     }
 
     function getCropQualityIssues() {
-        if (points.length !== 4 || !imageObj.width || !imageObj.height) return [];
+        if (points.length !== 4 || !photoId) return [];
 
         const issues = [];
-        const imageArea = imageObj.width * imageObj.height;
+        const imageArea = canvas.width * canvas.height;
         const cropAreaRatio = getPolygonArea(points) / imageArea;
         const minMargin = Math.min(
-            ...points.map(p => Math.min(p.x, p.y, imageObj.width - p.x, imageObj.height - p.y))
+            ...points.map(p => Math.min(p.x, p.y, canvas.width - p.x, canvas.height - p.y))
         );
-        const minMarginRatio = minMargin / Math.max(imageObj.width, imageObj.height);
+        const minMarginRatio = minMargin / Math.max(canvas.width, canvas.height);
 
         if (segmentsIntersect(points[0], points[1], points[2], points[3]) || segmentsIntersect(points[1], points[2], points[3], points[0])) {
             issues.push('裁切框疑似交叉，請重新調整四個角的位置。');
@@ -1188,7 +1199,7 @@ export function initScannerApp() {
         } else if (cropAreaRatio > 0.92) {
             issues.push('文件幾乎貼滿照片，邊界可能被裁掉，建議留一點外圍背景。');
         }
-        const cutOffSides = getCutOffSides(points, imageObj.width, imageObj.height);
+        const cutOffSides = getCutOffSides(points, canvas.width, canvas.height);
         if (cutOffSides.length && cutOffSides.length < 4) {
             issues.unshift(`文件的${cutOffSides.join('和')}沒有拍完整，建議重拍。`);
         } else if (minMarginRatio < 0.01) {
@@ -1203,14 +1214,14 @@ export function initScannerApp() {
     // 選「自動」時依目前角點判斷；回傳長邊 / 短邊，0 = 自由比例
     function getSelectedAspectRatio() {
         if (aspectRatioSelect.value !== 'auto') return parseFloat(aspectRatioSelect.value);
-        return detectAspectRatio(points, imageObj.width, imageObj.height).ratio;
+        return detectAspectRatio(points, canvas.width, canvas.height).ratio;
     }
 
     // 把自動判斷的結果寫在選項和提示上，裁切前就看得到
     function updateRatioLabel() {
         const auto = aspectRatioSelect.querySelector('option[value="auto"]');
-        const label = points.length === 4 && imageObj.width
-            ? detectAspectRatio(points, imageObj.width, imageObj.height).label : '';
+        const label = points.length === 4 && photoId
+            ? detectAspectRatio(points, canvas.width, canvas.height).label : '';
         auto.textContent = label ? `自動：${label}` : '自動比例';
         const selected = aspectRatioSelect.selectedOptions[0].textContent;
         document.getElementById('ratioHint').textContent = `裁切比例：${selected.replace('自動：', '')}`;
@@ -1398,8 +1409,7 @@ export function initScannerApp() {
         drawCanvas();
     }).observe(canvasContainer);
 
-    // OpenCV 引擎初始化
-    let cvReady = false;
+    // 影像引擎的狀態
     let engineStatusHideTimer = null;
     let pendingOpenCvAutoDetect = false;
     let allowDeferredAutoDetect = false;
@@ -1420,7 +1430,7 @@ export function initScannerApp() {
     }
 
     function updateEngineStatus() {
-        if (!cvReady) {
+        if (!engine.isReady) {
             setEngineStatus('影像引擎正在背景載入；你可以先拍照或選取照片。');
             return;
         }
@@ -1429,19 +1439,19 @@ export function initScannerApp() {
 
     const processBtnLabel = processBtn.querySelector('span');
     function updateProcessButtonState() {
-        processBtn.disabled = !cvReady;
+        processBtn.disabled = !engine.isReady;
         if (processBtnLabel) {
-            processBtnLabel.textContent = cvReady ? '裁切圖片' : '影像引擎載入中';
+            processBtnLabel.textContent = engine.isReady ? '裁切圖片' : '影像引擎載入中';
         }
     }
 
     function getDetectedMessage() {
-        return getCutOffSides(points, imageObj.width, imageObj.height).length
+        return getCutOffSides(points, canvas.width, canvas.height).length
             ? '文件好像沒有拍完整，建議重拍。' : '已自動抓邊，可以直接裁切，或拖曳角點調整。';
     }
 
     async function runPendingOpenCvAutoDetect() {
-        if (!pendingOpenCvAutoDetect || !allowDeferredAutoDetect || !cvReady) return;
+        if (!pendingOpenCvAutoDetect || !allowDeferredAutoDetect || !engine.isReady) return;
         if (currentView() !== 'editor') return;
 
         pendingOpenCvAutoDetect = false;
@@ -1449,12 +1459,10 @@ export function initScannerApp() {
         setImageAnalysisStatus('正在尋找邊界', '影像引擎已載入，正在自動抓取文件邊界。');
         await waitForPaint();
 
-        const ok = await runDetectionByAlgo();
-        if (ok) {
-            pointsDirty = false;
-            isFrameSet = true;
-            savePointsState();
-            checkImageQuality();
+        if (await runDetectionByAlgo()) {
+            pointsHistory = []; // 預設的框不算一步
+            historyIndex = -1;
+            acceptDetection();
             finishImageAnalysisStatus(getDetectedMessage());
         } else {
             updateQualityCheckNotice();
@@ -1463,106 +1471,32 @@ export function initScannerApp() {
         }
     }
 
-    function onOpenCvReady() {
-        cvReady = true;
+    // 抓到的框已經套用：存成一步，並檢查框內的品質
+    function acceptDetection() {
+        pointsDirty = false;
+        isFrameSet = true;
+        savePointsState();
+        setDetectionFailed(false);
+        checkImageQuality();
+    }
+
+    function onEngineReady() {
         updateEngineStatus();
         updateProcessButtonState();
-        drawCanvas(); // 引擎載入前就勾選的「去除陰影 / 白平衡」現在才能預覽
         runPendingOpenCvAutoDetect();
     }
 
-    function onOpenCvSlow() {
+    function onEngineSlow() {
         setEngineStatus('網路較慢，影像引擎仍在下載，完成後就能裁切。');
     }
 
-    function onOpenCvError() {
-        cvReady = false;
+    function onEngineError() {
         setEngineStatus('影像引擎載入失敗，請重新整理頁面或確認網路連線。', 'warning');
     }
 
-    // ------------------------------------------------------------------
-    // OpenCV Web Worker：主緒 → worker 送 ImageBitmap，回收結果 Blob。
-    // 有 Worker + createImageBitmap + OffscreenCanvas 才啟用；否則自動 fallback 到主緒。
-    // ------------------------------------------------------------------
-    let opencvWorker = null;
-    let workerReadyPromise = null;
-    let workerAvailable = false;
-    let workerMsgId = 0;
-    const WORKER_READY_WAIT_MS = 8000;
-    const workerPending = new Map();
-
-    function supportsWorkerPipeline() {
-        return typeof Worker !== 'undefined'
-            && typeof OffscreenCanvas !== 'undefined'
-            && typeof createImageBitmap === 'function';
-    }
-
-    function postWorker(type, payload, transfer = []) {
-        return new Promise((resolve, reject) => {
-            if (!opencvWorker) { reject(new Error('worker 未初始化')); return; }
-            const id = ++workerMsgId;
-            workerPending.set(id, { resolve, reject });
-            try {
-                opencvWorker.postMessage({ id, type, payload }, transfer);
-            } catch (err) {
-                workerPending.delete(id);
-                reject(err);
-            }
-        });
-    }
-
-    function initOpencvWorker() {
-        if (workerReadyPromise) return workerReadyPromise;
-        if (!supportsWorkerPipeline()) {
-            workerReadyPromise = Promise.resolve(false);
-            return workerReadyPromise;
-        }
-        workerReadyPromise = new Promise((resolve) => {
-            try {
-                opencvWorker = new Worker(new URL('./workers/opencv-worker.js', import.meta.url));
-            } catch (err) {
-                console.warn('無法建立 opencv worker', err);
-                resolve(false);
-                return;
-            }
-            opencvWorker.onmessage = (e) => {
-                const data = e.data || {};
-                const { id, ok, error } = data;
-                const pending = workerPending.get(id);
-                if (!pending) return;
-                workerPending.delete(id);
-                if (ok) pending.resolve(data);
-                else pending.reject(new Error(error || 'worker error'));
-            };
-            // worker 掛掉（例如 opencv.js 載入失敗）時不會再回訊息，
-            // 要主動讓等待中的請求失敗，processBtn 才會改走主緒
-            opencvWorker.onerror = (err) => {
-                console.error('[opencv-worker onerror]', err);
-                workerAvailable = false;
-                opencvWorker.terminate();
-                opencvWorker = null;
-                const waiting = Array.from(workerPending.values());
-                workerPending.clear();
-                waiting.forEach(({ reject }) => reject(new Error(err.message || 'worker error')));
-            };
-            // ping 一次，等 worker 內的 opencv.js WASM 初始化完成
-            postWorker('ping', null)
-                .then(() => { workerAvailable = true; console.log('✅ OpenCV worker 就緒'); resolve(true); })
-                .catch((err) => {
-                    console.warn('OpenCV worker 初始化失敗，改用主緒 pipeline', err);
-                    workerAvailable = false;
-                    resolve(false);
-                });
-        });
-        return workerReadyPromise;
-    }
-
-    // 背景預熱 worker (不 await 讓 UI 繼續)
-    initOpencvWorker();
-
     updateEngineStatus();
 
-    // 追蹤角點是否已被手動調整過，供 rotate / 切演算法時警告使用
+    // 角點是否已被手動調整過，供切換演算法、換照片時提醒
     let pointsDirty = false;
 
     // 追蹤本張結果是否已被下載 / 加入多頁 / 分享，供「下一張」提示避免資料遺失
@@ -1619,9 +1553,9 @@ export function initScannerApp() {
     }
     document.getElementById('closeAdvancedBtn').addEventListener('click', () => setOpenSheet(null));
 
-    // 將圖片載入完成的邏輯獨立出來，以便旋轉後能重複使用
     // 還在分析時就換了下一張或回首頁：舊的流程要停下來，不能改到新照片的狀態
     let imageLoadId = 0;
+    let frameEdits = 0; // 使用者移動角點的次數；抓邊或吸附途中有變動，就不能蓋掉
     imageObj.onload = async () => {
         const loadId = ++imageLoadId;
         const isStale = () => loadId !== imageLoadId;
@@ -1632,8 +1566,8 @@ export function initScannerApp() {
         await waitForPaint();
         if (isStale()) return;
 
-        canvas.width = imageObj.width;
-        canvas.height = imageObj.height;
+        drawPhoto(imageObj, photoTurns);
+        imageObj.removeAttribute('src'); // 像素已經在 #canvas，釋放解碼後的圖
         hideMagnifier();
         pointsDirty = false;
         if (editingPage && !editingPage.isLoaded) return showEditingPage(isStale);
@@ -1643,7 +1577,7 @@ export function initScannerApp() {
         resetTransform(); // 載入新圖片時重置縮放狀態
 
         // 給預設的 4 個點 (內縮 10%)
-        const w = imageObj.width, h = imageObj.height;
+        const { width: w, height: h } = canvas;
         const m = Math.min(w, h) * 0.1;
         points = [ {x: m, y: m}, {x: w-m, y: m}, {x: w-m, y: h-m}, {x: m, y: h-m} ];
         detectionFailed = isFrameSet = false;
@@ -1661,7 +1595,7 @@ export function initScannerApp() {
 
         // 依使用者選擇的演算法執行自動偵測；影像引擎尚未就緒時延後執行
         let autoDetected = false;
-        if (cvReady) {
+        if (engine.isReady) {
             setImageAnalysisStatus('正在尋找邊界', '正在使用所選演算法抓取文件邊界。');
             await waitForPaint();
             if (isStale()) return;
@@ -1732,7 +1666,7 @@ export function initScannerApp() {
                 : !!editingPage || isAddingToDocument() || queue.total - queue.waiting.length > 1;
             const keepFilters = isNextPage || document.getElementById('chkKeepFilters').checked;
             if (!keepFilters) filterControls.reset();
-            setImageSourceFromFile(state.currentFile);
+            openImageFile(state.currentFile);
             return true;
         } catch (err) {
             if (id !== prepareId) return true;
@@ -1804,47 +1738,36 @@ export function initScannerApp() {
         }
     });
 
-    // 處理圖片旋轉 90 度
-    btnRotate.addEventListener('click', async () => {
-        if (!state.currentFile) return;
-        // 旋轉後會重新自動偵測角點，若使用者已經手動微調過則先確認
-        if (pointsDirty) {
-            const proceed = await askConfirm({ message: '旋轉後會重新抓邊，蓋掉你剛才調整的位置。', confirm: '旋轉', cancel: '保留我的調整' });
-            if (!proceed) return;
-        }
+    // 順時針轉 90 度。只搬動像素、不重新壓縮，轉幾次都不會變模糊
+    btnRotate.addEventListener('click', () => {
+        if (!photoId) return;
         cancelProcessing();
+        hideMagnifier();
+        const { height } = canvas;
+        const copy = Object.assign(document.createElement('canvas'), { width: canvas.width, height });
+        copy.getContext('2d', { willReadFrequently: true }).drawImage(canvas, 0, 0);
+        photoTurns = (photoTurns + 1) % 4;
+        drawPhoto(copy, 1);
 
-        // 建立離線畫布來進行影像旋轉
-        const offCanvas = document.createElement('canvas');
-        const offCtx = offCanvas.getContext('2d');
-        offCanvas.width = imageObj.height;
-        offCanvas.height = imageObj.width;
-
-        // 旋轉 90 度並重繪
-        offCtx.translate(offCanvas.width / 2, offCanvas.height / 2);
-        offCtx.rotate(90 * Math.PI / 180);
-        offCtx.drawImage(imageObj, -imageObj.width / 2, -imageObj.height / 2);
-
-        // 將旋轉後的圖片轉回 File 物件，以便正確傳送給後端 API
-        const dataUrl = offCanvas.toDataURL('image/jpeg', 0.95);
-        const arr = dataUrl.split(',');
-        const mime = arr[0].match(/:(.*?);/)[1];
-        const bstr = atob(arr[1]);
-        let n = bstr.length;
-        const u8arr = new Uint8Array(n);
-        while(n--) { u8arr[n] = bstr.charCodeAt(n); }
-
-        state.currentFile = new File([u8arr], "rotated.jpg", {type: mime});
+        // 框和每一步調整都跟著照片轉，不用重新抓邊
+        const turn = quad => quad.map(({ x, y }) => ({ x: height - y, y: x }));
+        points = turn(points);
+        pointsHistory = pointsHistory.map(turn);
         if (state.sourceImageInfo) {
+            const { originalWidth, originalHeight, workingWidth, workingHeight } = state.sourceImageInfo;
             state.sourceImageInfo = {
                 ...state.sourceImageInfo,
-                originalWidth: state.sourceImageInfo.originalHeight,
-                originalHeight: state.sourceImageInfo.originalWidth,
-                workingWidth: offCanvas.width,
-                workingHeight: offCanvas.height
+                originalWidth: originalHeight, originalHeight: originalWidth,
+                workingWidth: workingHeight, workingHeight: workingWidth
             };
         }
-        setImageSourceFromDataUrl(dataUrl); // 觸發 onload，自動重設畫布並執行自動偵測
+        resultTurns = 0;
+        selectHandle();
+        hideSnapToast();
+        resetTransform();
+        drawCanvas();
+        updateSourceQualityNotice();
+        updateQualityCheckNotice();
     });
 
     function clampNumber(value, min, max) {
@@ -1858,7 +1781,7 @@ export function initScannerApp() {
         const uniqueCount = new Set(quad.map(p => `${Math.round(p.x)},${Math.round(p.y)}`)).size;
         if (uniqueCount < 4) return false;
 
-        const areaRatio = getPolygonArea(quad) / Math.max(1, imageObj.width * imageObj.height);
+        const areaRatio = getPolygonArea(quad) / Math.max(1, canvas.width * canvas.height);
         return areaRatio >= 0.03 && areaRatio <= 0.98;
     }
 
@@ -1895,22 +1818,20 @@ export function initScannerApp() {
 
     // 依選單挑選的演算法偵測邊界並套用；找不到時回傳 false、不改動角點
     async function runDetectionByAlgo(algo = getCurrentDetectionAlgo()) {
-        if (!cvReady) return false;
-        const source = imageObj.src;
-        const pointsBefore = JSON.stringify(points);
+        if (!engine.isReady) return false;
+        const loadId = imageLoadId, edits = frameEdits;
         try {
-            const result = await detectDocument(cv, imageObj, {
-                targetHeight: getDetectionTargetSize(),
-                methods: DETECTION_METHODS[algo] || DETECTION_METHODS.auto,
-                pause: async () => {
-                    await new Promise(resolve => setTimeout(resolve, 0)); // 讓步，避免佔滿主緒
-                    // 偵測途中換了照片，或使用者已經自己動手調整，就不要再蓋掉
-                    return imageObj.src === source && JSON.stringify(points) === pointsBefore;
-                }
-            });
-            if (!result) return false;
-            console.log(`✅ 偵測選用 ${result.method}（分數 ${result.score.toFixed(2)}）`);
-            return applyDetectionResult(result.quad);
+            for (;;) {
+                const id = photoId;
+                const result = await engine.detect({
+                    targetHeight: getDetectionTargetSize(),
+                    methods: DETECTION_METHODS[algo] || DETECTION_METHODS.auto
+                });
+                // 途中換了照片，或使用者已經自己動手調整，就不要再蓋掉
+                if (loadId !== imageLoadId || edits !== frameEdits) return false;
+                if (id !== photoId) continue; // 途中旋轉了照片：用轉好的再抓一次
+                return !!result && applyDetectionResult(result.quad);
+            }
         } catch (err) {
             console.warn('邊界偵測失敗', err);
             return false;
@@ -1962,7 +1883,7 @@ export function initScannerApp() {
         mag.fillStyle = '#000000';
         mag.fillRect(0, 0, pixels, pixels);
         mag.setTransform(scale, 0, 0, scale, pixels / 2 - center.x * scale, pixels / 2 - center.y * scale);
-        mag.drawImage(imageObj, 0, 0);
+        mag.drawImage(canvas, 0, 0);
         // 裁切框也畫進來，看得出有沒有貼齊紙邊
         mag.strokeStyle = '#00FF00';
         mag.lineWidth = 1.5 * pixels / MAGNIFIER_SIZE / scale;
@@ -1978,40 +1899,50 @@ export function initScannerApp() {
         mag.fill();
     }
 
-    // 繪製 Canvas
+    // 畫裁切框和控制點。疊在照片上面另一張畫布，大小和畫面相同，所以拖曳時很快，放大後線條也清楚
+    const overlay = document.getElementById('cropOverlay');
+    const overlayCtx = overlay.getContext('2d');
     function drawCanvas() {
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
-        ctx.drawImage(imageObj, 0, 0);
+        const pixelRatio = window.devicePixelRatio || 1;
+        const width = Math.round(canvasContainer.clientWidth * pixelRatio), height = Math.round(canvasContainer.clientHeight * pixelRatio);
+        if (!width || !height) return; // 編輯畫面還沒顯示
+        if (overlay.width !== width || overlay.height !== height) Object.assign(overlay, { width, height });
+        const g = overlayCtx;
+        g.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+        g.clearRect(0, 0, canvasContainer.clientWidth, canvasContainer.clientHeight);
         if (points.length !== 4) return;
         drawMagnifier();
 
+        // 照片像素 → 畫面位置
         const unit = getScreenUnit();
+        const left = canvas.offsetLeft + transform.x, top = canvas.offsetTop + transform.y;
+        const toScreen = ({ x, y }) => ({ x: left + x / unit, y: top + y / unit });
         const tracePolygon = () => {
-            points.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
-            ctx.closePath();
+            points.map(toScreen).forEach((p, i) => (i ? g.lineTo(p.x, p.y) : g.moveTo(p.x, p.y)));
+            g.closePath();
         };
         // 框外調暗，一眼看出會留下哪裡；拖曳時不調暗，才看得清楚紙邊
         if (!gesture?.moved) {
-            ctx.fillStyle = 'rgba(0, 0, 0, 0.4)';
-            ctx.beginPath();
-            ctx.rect(0, 0, canvas.width, canvas.height);
+            g.fillStyle = 'rgba(0, 0, 0, 0.4)';
+            g.beginPath();
+            g.rect(left, top, canvas.width / unit, canvas.height / unit);
             tracePolygon();
-            ctx.fill('evenodd');
+            g.fill('evenodd');
         }
-        ctx.strokeStyle = '#00FF00';
-        ctx.lineWidth = 2 * unit;
-        ctx.beginPath();
+        g.strokeStyle = '#00FF00';
+        g.lineWidth = 2;
+        g.beginPath();
         tracePolygon();
-        ctx.stroke();
+        g.stroke();
 
-        const drawHandle = ({ x, y }, color, radius, isSelected) => {
-            ctx.beginPath();
-            ctx.arc(x, y, (isSelected ? radius + 3 : radius) * unit, 0, 2 * Math.PI);
-            ctx.fillStyle = isSelected ? '#FFEB3C' : color;
-            ctx.fill();
-            ctx.lineWidth = 2 * unit;
-            ctx.strokeStyle = isSelected ? '#D32F2F' : '#FFFFFF';
-            ctx.stroke();
+        const drawHandle = (point, color, radius, isSelected) => {
+            const { x, y } = toScreen(point);
+            g.beginPath();
+            g.arc(x, y, isSelected ? radius + 3 : radius, 0, 2 * Math.PI);
+            g.fillStyle = isSelected ? '#FFEB3C' : color;
+            g.fill();
+            g.strokeStyle = isSelected ? '#D32F2F' : '#FFFFFF';
+            g.stroke();
         };
         getEdgeMidpoints().forEach((p, i) => drawHandle(p, '#1976D2', 6, i === selectedEdgeIdx));
         points.forEach((p, i) => drawHandle(p, '#D32F2F', 8, i === selectedIdx));
@@ -2024,9 +1955,10 @@ export function initScannerApp() {
         const xs = indices.map(i => points[i].x);
         const ys = indices.map(i => points[i].y);
         const moved = {
-            dx: clampNumber(dx, -Math.min(...xs), imageObj.width - Math.max(...xs)),
-            dy: clampNumber(dy, -Math.min(...ys), imageObj.height - Math.max(...ys))
+            dx: clampNumber(dx, -Math.min(...xs), canvas.width - Math.max(...xs)),
+            dy: clampNumber(dy, -Math.min(...ys), canvas.height - Math.max(...ys))
         };
+        frameEdits++;
         indices.forEach(i => {
             points[i].x += moved.dx;
             points[i].y += moved.dy;
@@ -2046,39 +1978,28 @@ export function initScannerApp() {
         };
     }
 
-    // 呼叫 OpenCV.js 執行本機端局部邊緣吸附
-    // 新版：於角點鄰域跑 Canny + HoughLinesP 找兩條主線的交點，再用 cornerSubPix 做次像素精修
-    // 回傳 true 代表角點被拉動得比較遠，需要提示使用者
-    function snapPoint(idx) {
-        if (!cvReady || !document.getElementById('autoSnap').checked) return false;
-        const pt = points[idx];
-
-        // 根據拉桿決定吸附力道
-        const strengthValue = parseInt(document.getElementById('snapStrength').value, 10);
-        const strengthMap = {
-            1: 0.03,
-            2: 0.05,
-            3: 0.07,
-            4: 0.09,
-            5: 0.12
-        };
-        const percent = strengthMap[strengthValue] || 0.05;
-        const cropR = Math.max(20, Math.floor(Math.max(imageObj.width, imageObj.height) * percent));
-
+    // 放開角點後，自動吸附到附近的紙邊。在背景找，找到之前畫面照常可以操作
+    const SNAP_REACH = { 1: 0.03, 2: 0.05, 3: 0.07, 4: 0.09, 5: 0.12 }; // 吸附力道 → 最遠可以移動照片長邊的多少
+    let snapping = Promise.resolve(); // 裁切前要等吸附完成
+    async function snapPoints(indices) {
+        if (!engine.isReady || !document.getElementById('autoSnap').checked) return;
+        const id = photoId, edits = frameEdits, step = historyIndex;
+        const maxMove = Math.max(20, Math.floor(Math.max(canvas.width, canvas.height) * SNAP_REACH[document.getElementById('snapStrength').value]));
         try {
-            const snapped = snapCorner(cv, imageObj, points, idx, {
-                targetHeight: getDetectionTargetSize(),
-                maxMove: cropR
+            const snapped = await engine.snap({ points, indices, targetHeight: getDetectionTargetSize(), maxMove });
+            // 途中換了照片，或又調整了角點：不套用
+            if (id !== photoId || edits !== frameEdits || step !== historyIndex || !snapped.some(Boolean)) return;
+            const before = points;
+            points = points.map((point, i) => {
+                const target = snapped[indices.indexOf(i)];
+                return target ? { x: clampNumber(target.x, 0, canvas.width), y: clampNumber(target.y, 0, canvas.height) } : { ...point };
             });
-            if (!snapped) return false;
-            const jumpDist = Math.hypot(snapped.x - pt.x, snapped.y - pt.y);
-            points[idx].x = clampNumber(snapped.x, 0, imageObj.width);
-            points[idx].y = clampNumber(snapped.y, 0, imageObj.height);
+            pointsHistory[historyIndex] = points.map(point => ({ ...point })); // 和拖曳算同一步
             drawCanvas();
-            return jumpDist > cropR * 0.25;
-        } catch (e) {
-            console.warn("自動吸附失敗", e);
-            return false;
+            updateQualityCheckNotice();
+            if (points.some((point, i) => Math.hypot(point.x - before[i].x, point.y - before[i].y) > maxMove * 0.25)) showSnapToast(before);
+        } catch (err) {
+            console.warn('自動吸附失敗', err);
         }
     }
 
@@ -2114,14 +2035,12 @@ export function initScannerApp() {
         if (!targets || !moved) return;
         allowDeferredAutoDetect = false;
         pendingOpenCvAutoDetect = false;
-        const beforeSnap = JSON.parse(JSON.stringify(points));
-        const pulledFar = targets.map(snapPoint).some(Boolean);
         pointsDirty = true;
         detectionFailed = false; // 使用者已經自己調整了
         isFrameSet = true;
         savePointsState(); // 每次拖曳完成後，儲存狀態供復原
         scheduleQualityCheck();
-        if (pulledFar) showSnapToast(beforeSnap);
+        snapping = snapPoints(targets);
     }
 
     canvas.addEventListener('pointerdown', (e) => {
@@ -2175,6 +2094,7 @@ export function initScannerApp() {
                 y: currentCenter.y - oy - (initialPinchCenter.y - oy - initialTransform.y) * scaleRatio
             };
             updateCanvasTransform();
+            drawCanvas();
             return;
         }
 
@@ -2197,6 +2117,7 @@ export function initScannerApp() {
             transform.y += dy;
             gesture.from = { x: e.clientX, y: e.clientY };
             updateCanvasTransform();
+            drawCanvas();
         }
     });
 
@@ -2263,10 +2184,10 @@ export function initScannerApp() {
     bindNudgeButton('btnLeft', -1, 0);
     bindNudgeButton('btnRight', 1, 0);
 
-    // 蒐集本次裁切的所有參數；讓 worker 版與主緒 fallback 版共用同一個來源
+    // 本次裁切的所有參數
     function collectProcessParams() {
         return {
-            ...getCropGeometry(points, imageObj.width, imageObj.height, getSelectedAspectRatio()),
+            ...getCropGeometry(points, canvas.width, canvas.height, getSelectedAspectRatio()),
             filters: filterControls.getParams()
         };
     }
@@ -2315,13 +2236,13 @@ export function initScannerApp() {
     }
 
     // ==========================================
-    // 5. 核心影像處理管線 (OpenCV.js) — 有 Worker 就走 Worker，沒有就主緒 fallback
+    // 5. 裁切與濾鏡
     // ==========================================
     // 裁切是非同步的：途中換照片或旋轉時，把編號加一讓舊的裁切作廢，結果才不會蓋掉新畫面
     let processJobId = 0;
     function endProcessing() {
         loading.style.display = 'none';
-        processBtn.disabled = !cvReady;
+        processBtn.disabled = !engine.isReady;
         if (processBtnLabel) processBtnLabel.textContent = '裁切圖片';
         setResultBusy(false);
     }
@@ -2335,7 +2256,7 @@ export function initScannerApp() {
 
     // 回傳 'done' | 'cancelled' | 'failed'
     async function processPhoto({ refilter = false } = {}) {
-        if (!cvReady) {
+        if (!engine.isReady) {
             setEngineStatus('影像引擎仍在背景載入，請稍候幾秒再裁切。');
             updateProcessButtonState();
             setResultBusy(false);
@@ -2345,221 +2266,27 @@ export function initScannerApp() {
         const isCancelled = () => jobId !== processJobId;
         loading.style.display = 'block'; processBtn.disabled = true;
 
-        // 稍微延遲以確保瀏覽器有空檔渲染 Loading UI
-        await new Promise(resolve => setTimeout(resolve, 50));
+        await waitForPaint(); // 先顯示處理中
+        await snapping;
         if (isCancelled()) return 'cancelled';
 
         const params = collectProcessParams();
         const usedFilters = filterControls.getState();
-
-        // -------- 優先走 Web Worker --------
         try {
-            // 主緒引擎已就緒；worker 若遲遲沒好就先用主緒處理，不讓使用者乾等
-            const workerReady = await Promise.race([
-                initOpencvWorker(),
-                new Promise(resolve => setTimeout(() => resolve(false), WORKER_READY_WAIT_MS))
-            ]);
+            const { blob, width, height } = await engine.crop(params);
+            // 轉成 data URL 讓分享 / 儲存 / 加入多頁通用
+            const dataUrl = await blobToDataURL(blob);
             if (isCancelled()) return 'cancelled';
-            if (workerReady && workerAvailable) {
-                const bitmap = await createImageBitmap(imageObj);
-                const workerRes = await postWorker('process', {
-                    imageBitmap: bitmap,
-                    ...params
-                }, [bitmap]);
-                // 轉成 data URL 讓分享 / 儲存 / 加入多頁通用
-                const dataUrl = await blobToDataURL(workerRes.blob);
-                if (isCancelled()) return 'cancelled';
-                await showResultCard({ dataUrl, size: workerRes.blob.size, width: workerRes.width, height: workerRes.height }, refilter, isCancelled);
-                if (isCancelled()) return 'cancelled';
-                appliedFilters = usedFilters;
-                endProcessing();
-                return 'done';
-            }
-        } catch (err) {
-            if (isCancelled()) return 'cancelled';
-            console.warn('Worker 處理失敗，改用主緒 pipeline', err);
-        }
-
-        // -------- Fallback: 主緒 pipeline (保留原本實作) --------
-        let src = null;
-        let srcTri = null;
-        let dstTri = null;
-        let perspectiveTransform = null;
-        let warped = null;
-        let baseEnhanced = null;
-        let maxSharpened = null;
-        let sharpenKernel = null;
-        let tempImg = null;
-        let hsv = null;
-        let channels = null;
-        let saturationChannel = null;
-        let finalResult = null;
-        let grayMat = null;
-        try {
-            src = cv.imread(imageObj);
-
-            // --------------------------------------------------
-            // 步驟 1、2：執行透視變換 (Perspective Transform)
-            // --------------------------------------------------
-            const { corners, width: finalW, height: finalH } = params;
-            srcTri = cv.matFromArray(4, 1, cv.CV_32FC2, corners.flatMap(p => [p.x, p.y]));
-            dstTri = cv.matFromArray(4, 1, cv.CV_32FC2, [0, 0, finalW - 1, 0, finalW - 1, finalH - 1, 0, finalH - 1]);
-            perspectiveTransform = cv.getPerspectiveTransform(srcTri, dstTri);
-
-            warped = new cv.Mat();
-            // 文字/證件類影像用 INTER_CUBIC 內插，比 INTER_LINEAR 銳利
-            cv.warpPerspective(src, warped, perspectiveTransform, new cv.Size(finalW, finalH), cv.INTER_CUBIC, cv.BORDER_CONSTANT, new cv.Scalar());
-
-            const cornerRadii = params.filters.cleanEdges
-                ? imageFilters.findRoundedCorners(warped, src, corners) : null;
-            if (cornerRadii) imageFilters.removeEdgeLines(cv, warped, src, perspectiveTransform, cornerRadii);
-
-            // 讓 UI 有機會呼吸，避免整條管線把主緒卡住
-            const yieldToUI = () => new Promise(r => setTimeout(r, 0));
-
-            await yieldToUI();
-            if (isCancelled()) return 'cancelled';
-
-            // --------------------------------------------------
-            // 步驟 3a：自動白平衡 (Gray-world) — 讓紙張回到中性白
-            // --------------------------------------------------
-            if (params.filters.whiteBalance) {
-                try {
-                    imageFilters.whiteBalance(cv, warped);
-                } catch (err) {
-                    console.warn('白平衡失敗', err);
-                }
-            }
-
-            await yieldToUI();
-
-            // --------------------------------------------------
-            // 步驟 3b：陰影 / 光場校正 — 估計背景光後除掉
-            // --------------------------------------------------
-            if (params.filters.shadow) {
-                try {
-                    imageFilters.removeShadow(cv, warped);
-                } catch (err) {
-                    console.warn('陰影校正失敗', err);
-                }
-            }
-
-            await yieldToUI();
-
-            // --------------------------------------------------
-            // 步驟 3c：影像降噪 (bilateralFilter，保留邊緣)
-            // --------------------------------------------------
-            const denoiseVal = params.filters.denoise;
-            if (denoiseVal > 0) {
-                try {
-                    cv.cvtColor(warped, warped, cv.COLOR_RGBA2RGB, 0);
-                    const d = 5 + 2 * Math.floor(denoiseVal * 3); // 5, 7, 9, 11
-                    const sigmaColor = 30 + denoiseVal * 60;
-                    const sigmaSpace = 30 + denoiseVal * 60;
-                    const denoisedMat = new cv.Mat();
-                    cv.bilateralFilter(warped, denoisedMat, d, sigmaColor, sigmaSpace);
-                    denoisedMat.copyTo(warped);
-                    denoisedMat.delete();
-                    cv.cvtColor(warped, warped, cv.COLOR_RGB2RGBA, 0);
-                } catch (err) {
-                    console.warn('bilateralFilter 降噪失敗，退回 medianBlur', err);
-                    let ksize = 3 + 2 * Math.floor(denoiseVal * 3);
-                    cv.cvtColor(warped, warped, cv.COLOR_RGBA2RGB, 0);
-                    cv.medianBlur(warped, warped, ksize);
-                    cv.cvtColor(warped, warped, cv.COLOR_RGB2RGBA, 0);
-                }
-            }
-
-            // 取得各項濾鏡參數
-            const { brightness: b, contrast: c, saturate: s, sharp, grayscale: isGrayscale, binarize: isBinarize } = params.filters;
-
-            await yieldToUI();
-
-            // --------------------------------------------------
-            // 步驟 4：銳化處理 (真正的 Unsharp Mask：original + (original - blur) * amount)
-            // --------------------------------------------------
-            baseEnhanced = warped.clone();
-            if (sharp > 0) {
-                let blurred = null;
-                try {
-                    blurred = new cv.Mat();
-                    cv.GaussianBlur(warped, blurred, new cv.Size(0, 0), 1.5, 1.5);
-                    // amount = sharp (0~2)；base = 1 + amount，subtract weight = -amount
-                    cv.addWeighted(warped, 1 + sharp, blurred, -sharp, 0, baseEnhanced);
-                } catch (err) {
-                    console.warn('unsharp mask 失敗', err);
-                } finally {
-                    disposeCvResources(blurred);
-                }
-            }
-
-            // --------------------------------------------------
-            // 步驟 5：飽顛度調整 (HSV 色彩空間轉換)
-            // --------------------------------------------------
-            tempImg = baseEnhanced.clone();
-            if (s !== 1.0) {
-                hsv = new cv.Mat();
-                cv.cvtColor(baseEnhanced, hsv, cv.COLOR_RGBA2RGB); // 先確保轉為 RGB
-                cv.cvtColor(hsv, hsv, cv.COLOR_RGB2HSV);
-                channels = new cv.MatVector();
-                cv.split(hsv, channels);
-                saturationChannel = channels.get(1);
-                saturationChannel.convertTo(saturationChannel, -1, s, 0);
-                channels.set(1, saturationChannel);
-                cv.merge(channels, hsv);
-                cv.cvtColor(hsv, tempImg, cv.COLOR_HSV2RGB);
-                cv.cvtColor(tempImg, tempImg, cv.COLOR_RGB2RGBA);
-            }
-
-            // --------------------------------------------------
-            // 步驟 6：亮度與對比度調整 (Linear Transform)
-            // --------------------------------------------------
-            finalResult = tempImg.clone();
-            if (b !== 1 || c !== 1) {
-                // 只調 RGB（連 alpha 一起調，存 JPG 時會再變暗一次）；
-                // 公式比照預覽用的 CSS brightness() → contrast()
-                cv.cvtColor(finalResult, finalResult, cv.COLOR_RGBA2RGB);
-                finalResult.convertTo(finalResult, -1, b, 0);
-                finalResult.convertTo(finalResult, -1, c, 127.5 * (1 - c));
-                cv.cvtColor(finalResult, finalResult, cv.COLOR_RGB2RGBA);
-            }
-
-            // --------------------------------------------------
-            // 步驟 7：黑白化與自適應二值化 (Adaptive Thresholding)
-            // --------------------------------------------------
-            if (isGrayscale || isBinarize) {
-                grayMat = new cv.Mat();
-                cv.cvtColor(finalResult, grayMat, cv.COLOR_RGBA2GRAY, 0);
-                if (isBinarize) imageFilters.binarize(cv, grayMat, finalResult);
-                cv.cvtColor(grayMat, finalResult, cv.COLOR_GRAY2RGBA, 0);
-            }
-
-            // --------------------------------------------------
-            // 步驟 8：輸出結果至畫布與清理記憶體
-            // --------------------------------------------------
-            if (isCancelled()) return 'cancelled';
-            if (cornerRadii) imageFilters.fillRoundedCorners(finalResult, cornerRadii);
-            const outputCanvas = document.getElementById('offscreenCanvas');
-            cv.imshow(outputCanvas, finalResult);
-            const png = isBinarize && await imageFilters.encodeGrayPng(finalResult.data, finalResult.cols, finalResult.rows);
-            const dataUrl = png ? await blobToDataURL(png) : outputCanvas.toDataURL('image/jpeg', 0.95);
-            if (isCancelled()) return 'cancelled';
-            await showResultCard({ dataUrl, width: params.width, height: params.height }, refilter, isCancelled);
+            await showResultCard({ dataUrl, size: blob.size, width, height }, refilter, isCancelled);
             if (isCancelled()) return 'cancelled';
             appliedFilters = usedFilters;
             return 'done';
-
-        } catch(err) {
+        } catch (err) {
             if (isCancelled()) return 'cancelled';
-            console.error("OpenCV Processing Error:", err);
-            showNotice("處理圖片時發生錯誤！");
+            console.error('裁切失敗', err);
+            showNotice('處理圖片時發生錯誤！');
             return 'failed';
         } finally {
-            disposeCvResources(
-                src, srcTri, dstTri, perspectiveTransform, warped, baseEnhanced,
-                maxSharpened, sharpenKernel, tempImg, hsv, channels, saturationChannel,
-                finalResult, grayMat
-            );
             if (!isCancelled()) endProcessing();
         }
     }
@@ -3046,9 +2773,6 @@ export function initScannerApp() {
     });
 
     return {
-        onOpenCvReady,
-        onOpenCvError,
-        onOpenCvSlow,
         getUnsavedWork,
         disableUnloadWarning
     };

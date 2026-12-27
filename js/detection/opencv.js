@@ -1,3 +1,5 @@
+import { readMat } from '../engine/pixels.js';
+
 export function disposeCvResources(...resources) {
     resources.forEach(resource => {
         if (!resource || typeof resource.delete !== 'function') return;
@@ -16,13 +18,8 @@ export function createDetectionMatFromImage(cv, imageObj, targetHeight = 500) {
 
     const detectWidth = Math.max(1, Math.round(imageObj.width / ratio));
     const detectHeight = Math.max(1, Math.round(imageObj.height / ratio));
-    const detectCanvas = document.createElement('canvas');
-    detectCanvas.width = detectWidth;
-    detectCanvas.height = detectHeight;
-    detectCanvas.getContext('2d').drawImage(imageObj, 0, 0, detectWidth, detectHeight);
-
     return {
-        mat: cv.imread(detectCanvas),
+        mat: readMat(cv, imageObj, detectWidth, detectHeight),
         ratio
     };
 }

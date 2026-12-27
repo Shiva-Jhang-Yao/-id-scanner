@@ -155,7 +155,6 @@ input[type="checkbox"] {
     clip-path: inset(50%);
     white-space: nowrap;
 }
-.offscreen-canvas { display: none; }
 
 /* ---------- 共用的版面 ---------- */
 /* 每個畫面都剛好一個螢幕高，不需要捲動：照片用掉其他元件剩下的空間 */
@@ -644,6 +643,14 @@ canvas {
     touch-action: none; /* 防止在 canvas 上滑動時觸發網頁捲動 */
     transform-origin: 0 0; /* 縮放原點設為左上角 */
     will-change: transform;
+}
+/* 裁切框和控制點：疊在照片上面，調整時不用重畫照片 */
+.crop-overlay {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
 }
 .magnifier {
     position: absolute;

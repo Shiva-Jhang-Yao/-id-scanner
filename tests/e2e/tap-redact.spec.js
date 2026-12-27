@@ -1,8 +1,9 @@
 import { test, expect } from '@playwright/test';
-import { applyMarkup, dragOnMarkup, openApp, readRegion, resultSrc, scan, tapOnMarkup } from './helpers.js';
+import { applyMarkup, dragOnMarkup, loadCv, openApp, readRegion, resultSrc, scan, tapOnMarkup } from './helpers.js';
 
 // 用已知位置的文字檢查：每一段都要被單獨找到，而且完整蓋住
-function findInDrawing(page, { rotated = false, dark = false, table = false, specks = 0 }) {
+async function findInDrawing(page, { rotated = false, dark = false, table = false, specks = 0 }) {
+    await loadCv(page);
     return page.evaluate(async ({ rotated, dark, table, specks }) => {
         const [W, H] = [1000, 631];
         const card = Object.assign(document.createElement('canvas'), { width: W, height: H });
@@ -64,6 +65,7 @@ for (const [name, options] of [['一般', {}], ['深色底', { dark: true }], ['
 }
 
 test('找文字：行距很近的整頁文字，每一行分開', async ({ page }) => {
+    await loadCv(page);
     const { count, tallest } = await page.evaluate(async () => {
         const canvas = Object.assign(document.createElement('canvas'), { width: 2000, height: 2828 });
         const ctx = canvas.getContext('2d');
@@ -84,6 +86,7 @@ test('找文字：行距很近的整頁文字，每一行分開', async ({ page 
 });
 
 test('找文字：背景有圖案的票券，只標示文字和 QR code', async ({ page }) => {
+    await loadCv(page);
     const { missing, extraArea, codes } = await page.evaluate(async () => {
         const [W, H] = [1400, 840];
         const canvas = Object.assign(document.createElement('canvas'), { width: W, height: H });
@@ -172,6 +175,7 @@ test('找文字：背景有圖案的票券，只標示文字和 QR code', async 
 });
 
 test('找文字：空白頁不會出錯', async ({ page }) => {
+    await loadCv(page);
     const count = await page.evaluate(async () => {
         const canvas = Object.assign(document.createElement('canvas'), { width: 800, height: 500 });
         const ctx = canvas.getContext('2d');

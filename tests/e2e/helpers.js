@@ -32,7 +32,13 @@ export async function openApp(page, url = '/') {
 }
 
 export async function waitForEngine(page) {
-    await page.waitForFunction(() => window.cv?.Mat && !document.getElementById('processBtn').disabled, null, { timeout: 40_000 });
+    await expect(page.locator('#processBtn')).toBeEnabled({ timeout: 40_000 });
+}
+
+// App 的影像引擎在背景執行；要在頁面裡直接測試影像處理的函式時，另外載入一份到 window.cv
+export async function loadCv(page) {
+    await page.addScriptTag({ url: '/vendor/opencv-4.8.0.js' });
+    await page.waitForFunction(() => window.cv?.Mat, null, { timeout: 40_000 });
 }
 
 // 產生照片：桌面上放一份文件，角點由 quad 指定（順時針，從左上開始）
