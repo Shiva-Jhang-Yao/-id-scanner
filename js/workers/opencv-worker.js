@@ -11,8 +11,8 @@
  * payload:
  *   {
  *     imageBitmap: ImageBitmap (transferable),
- *     points: [{x,y}, {x,y}, {x,y}, {x,y}],
- *     aspectRatio: number,   // 0 = 自由比例
+ *     corners: [{x,y}, {x,y}, {x,y}, {x,y}],   // 左上、右上、右下、左下
+ *     width, height,         // 裁切結果的大小
  *     filters: {
  *       whiteBalance, shadow, denoise (0~1), brightness (0~2, 1 = 不變),
  *       contrast (0~3), saturate (0~3), sharp (0~2), grayscale, binarize, cleanEdges (圓角補白、去除邊緣細線)
@@ -80,9 +80,8 @@ function safeDelete(mat) {
 // -------- 影像 pipeline --------
 async function processImage(payload) {
     await cvReadyPromise;
-    const { imageBitmap, points, aspectRatio, filters } = payload;
-    const width = imageBitmap.width;
-    const height = imageBitmap.height;
+    const { imageBitmap, corners, width: finalW, height: finalH, filters } = payload;
+    const { width, height } = imageBitmap;
 
     // 1. 把 ImageBitmap 畫到 OffscreenCanvas，讀取為 ImageData 供 cv.matFromImageData 用
     const bmpCanvas = new OffscreenCanvas(width, height);
@@ -105,49 +104,7 @@ async function processImage(payload) {
     try {
         src = cv.matFromImageData(imageData);
 
-        // -------- Step 1: 依順時針排序四點，並以照片中的「上方」當頂邊（直式文件維持直式） --------
-        const cx = (points[0].x + points[1].x + points[2].x + points[3].x) / 4;
-        const cy = (points[0].y + points[1].y + points[2].y + points[3].y) / 4;
-        const sortedPoints = [...points].sort((a, b) =>
-            Math.atan2(a.y - cy, a.x - cx) - Math.atan2(b.y - cy, b.x - cx)
-        );
-        // 頂邊 = 最朝右的那條邊（順時針走時，頂邊由左往右、底邊由右往左）
-        const rightward = sortedPoints.map((p, i) => {
-            const next = sortedPoints[(i + 1) % 4];
-            return (next.x - p.x) / (Math.hypot(next.x - p.x, next.y - p.y) || 1);
-        });
-        const topIdx = [0, 1, 2, 3].reduce((best, i) =>
-            rightward[i] - rightward[(i + 2) % 4] > rightward[best] - rightward[(best + 2) % 4] ? i : best);
-        sortedPoints.push(...sortedPoints.splice(0, topIdx));
-        const tl = sortedPoints[0], tr = sortedPoints[1],
-              br = sortedPoints[2], bl = sortedPoints[3];
-
-        srcTri = cv.matFromArray(4, 1, cv.CV_32FC2,
-            [tl.x, tl.y, tr.x, tr.y, br.x, br.y, bl.x, bl.y]);
-
-        const wA = Math.hypot(br.x - bl.x, br.y - bl.y);
-        const wB = Math.hypot(tr.x - tl.x, tr.y - tl.y);
-        const maxWidth = Math.max(wA, wB);
-        const hA = Math.hypot(tr.x - br.x, tr.y - br.y);
-        const hB = Math.hypot(tl.x - bl.x, tl.y - bl.y);
-        const maxHeight = Math.max(hA, hB);
-
-        let finalW, finalH;
-        if (!aspectRatio || aspectRatio === 0) {
-            finalW = Math.round(maxWidth);
-            finalH = Math.round(maxHeight);
-        } else {
-            const baseLong = Math.max(maxWidth, maxHeight);
-            if (maxWidth >= maxHeight) {
-                finalW = Math.round(baseLong);
-                finalH = Math.round(baseLong / aspectRatio);
-            } else {
-                finalH = Math.round(baseLong);
-                finalW = Math.round(baseLong / aspectRatio);
-            }
-        }
-
-        // -------- Step 2: warp --------
+        srcTri = cv.matFromArray(4, 1, cv.CV_32FC2, corners.flatMap(p => [p.x, p.y]));
         dstTri = cv.matFromArray(4, 1, cv.CV_32FC2,
             [0, 0, finalW - 1, 0, finalW - 1, finalH - 1, 0, finalH - 1]);
         perspectiveTransform = cv.getPerspectiveTransform(srcTri, dstTri);
@@ -157,10 +114,10 @@ async function processImage(payload) {
             new cv.Size(finalW, finalH), cv.INTER_CUBIC, cv.BORDER_CONSTANT, new cv.Scalar());
 
         const cornerRadii = filters.cleanEdges
-            ? imageFilters.findRoundedCorners(warped, src, sortedPoints) : null;
+            ? imageFilters.findRoundedCorners(warped, src, corners) : null;
         if (cornerRadii) imageFilters.removeEdgeLines(cv, warped, src, perspectiveTransform, cornerRadii);
 
-        // -------- Step 3a: white balance (gray-world) --------
+        // -------- Step 3a: white balance --------
         if (filters.whiteBalance) {
             try {
                 imageFilters.whiteBalance(cv, warped);
@@ -242,7 +199,7 @@ async function processImage(payload) {
         if (filters.grayscale || filters.binarize) {
             grayMat = new cv.Mat();
             cv.cvtColor(finalResult, grayMat, cv.COLOR_RGBA2GRAY, 0);
-            if (filters.binarize) imageFilters.binarize(cv, grayMat);
+            if (filters.binarize) imageFilters.binarize(cv, grayMat, finalResult);
             cv.cvtColor(grayMat, finalResult, cv.COLOR_GRAY2RGBA, 0);
         }
 

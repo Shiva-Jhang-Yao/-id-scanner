@@ -1,28 +1,251 @@
 // 裁切後的影像處理，由 Web Worker、主緒備援和編輯頁預覽共用，三邊結果才會一致。
 // worker 是 classic script，只能用 importScripts 載入，所以這裡不能寫 import / export，改掛在 globalThis。
 (() => {
-    // 自動白平衡 (gray-world)：讓 RGB 三個通道的平均值相等。直接修改傳入的 RGBA Mat
-    function whiteBalance(cv, mat) {
-        const rgb = new cv.Mat();
-        const channels = new cv.MatVector();
-        try {
-            cv.cvtColor(mat, rgb, cv.COLOR_RGBA2RGB, 0);
-            cv.split(rgb, channels);
-            // MatVector.get() 每次都回傳新的 Mat，用完要自己 delete，否則整塊影像會漏掉
-            const singles = [0, 1, 2].map(ch => channels.get(ch));
-            const means = singles.map(single => cv.mean(single)[0]);
-            const target = (means[0] + means[1] + means[2]) / 3;
-            singles.forEach((single, ch) => {
-                single.convertTo(single, -1, target / Math.max(1, means[ch]), 0);
-                channels.set(ch, single);
-                single.delete();
-            });
-            cv.merge(channels, rgb);
-            cv.cvtColor(rgb, mat, cv.COLOR_RGB2RGBA, 0);
-        } finally {
-            rgb.delete();
-            channels.delete();
+    // 縮小到短邊約 size 像素的 RGB 影像；只需要大致的明暗和顏色時使用
+    function shrinkToRgb(cv, rgba, size) {
+        const scale = Math.min(1, size / Math.min(rgba.cols, rgba.rows));
+        const small = new cv.Mat();
+        cv.resize(rgba, small, new cv.Size(Math.max(1, Math.round(rgba.cols * scale)), Math.max(1, Math.round(rgba.rows * scale))), 0, 0, cv.INTER_AREA);
+        cv.cvtColor(small, small, cv.COLOR_RGBA2RGB);
+        return small;
+    }
+
+    // 排在 fraction (0~1) 位置的值；histogram 是 256 格的統計
+    function percentile(histogram, fraction) {
+        const total = histogram.reduce((sum, count) => sum + count, 0);
+        let seen = 0;
+        for (let value = 0; value < 256; value++) {
+            seen += histogram[value];
+            if (seen >= total * fraction) return value;
         }
+        return 255;
+    }
+
+    // ---------- 白平衡 ----------
+
+    const MAX_WARMTH = Math.log(1.8); // 室內黃光、陰天藍光下，白紙的紅、藍最多差這麼多
+    const MAX_TINT = Math.log(1.12);  // 白紙不會偏綠或偏洋紅；偏這麼多就是證件本身的底色
+
+    // 找出畫面裡的白色在照片上是什麼顏色；找不到可信的白色時回傳 null。
+    // 白色在每個通道都是最亮的。彩色證件只要有一小塊白底就能當基準，整張都是彩色時不動它
+    function findWhite(cv, rgba) {
+        const small = shrinkToRgb(cv, rgba, 240);
+        try {
+            const { data } = small, count = data.length / 3;
+            const histograms = [0, 1, 2].map(() => new Uint32Array(256));
+            for (let i = 0; i < data.length; i++) histograms[i % 3][data[i]]++;
+            const peaks = histograms.map(histogram => Math.max(1, percentile(histogram, 0.99)));
+            const sum = [0, 0, 0];
+            let found = 0;
+            for (let i = 0; i < data.length; i += 3) {
+                if (Math.min(data[i] / peaks[0], data[i + 1] / peaks[1], data[i + 2] / peaks[2]) < 0.94) continue;
+                for (let ch = 0; ch < 3; ch++) sum[ch] += data[i + ch];
+                found++;
+            }
+            if (found < count * 0.004) return null;
+            const white = sum.map(value => value / found);
+            const [r, g, b] = white.map(value => Math.log(Math.max(1, value)));
+            if (Math.min(...white) < 40 || Math.abs(r - b) > MAX_WARMTH || Math.abs(g - (r + b) / 2) > MAX_TINT) return null;
+            return white;
+        } finally {
+            small.delete();
+        }
+    }
+
+    // 自動白平衡：以畫面中的白色為基準，把它調回中性的白。直接修改傳入的 RGBA Mat。
+    // 不能用整張的平均顏色：彩色底的證件會整張偏色
+    function whiteBalance(cv, mat) {
+        const white = findWhite(cv, mat);
+        if (!white) return;
+        const target = (white[0] + white[1] + white[2]) / 3;
+        const gains = white.map(value => target / value);
+        const tables = gains.map(gain => Uint8ClampedArray.from({ length: 256 }, (_, value) => value * gain));
+        const { data } = mat;
+        for (let i = 0; i < data.length; i += 4) {
+            data[i] = tables[0][data[i]];
+            data[i + 1] = tables[1][data[i + 1]];
+            data[i + 2] = tables[2][data[i + 2]];
+        }
+    }
+
+    // ---------- 光線與深色區塊 ----------
+
+    const LIGHT_SIZE = 480;                              // 估計光線用的縮圖短邊
+    const DARK_LEVELS = [0.93, 0.85, 0.75, 0.6, 0.45, 0.3]; // 相對於紙張的亮度
+    const SOLID_LEVEL = 0.6;                             // 比紙張暗這麼多的區塊，轉成黑白時是黑色
+
+    // 把紙張的光線和印在紙上的深色區塊（標題列、照片、色塊）分開。
+    // 影子的邊緣是漸層；印刷的邊緣很清楚。回傳縮圖大小的結果，用完要 delete()：
+    // light：沒有深色區塊時，每個位置的紙張顏色（RGB）；solid：每個位置低於多少算黑色，0 = 不是深色區塊
+    function analyzeLight(cv, rgba) {
+        const mats = [];
+        const keep = (mat = new cv.Mat()) => { mats.push(mat); return mat; };
+        const light = new cv.Mat();
+        try {
+            const small = keep(shrinkToRgb(cv, rgba, LIGHT_SIZE));
+            const { cols, rows } = small, shortSide = Math.min(cols, rows);
+            const kernelSize = Math.max(5, Math.floor(shortSide / 40)) | 1;
+            const square = size => keep(cv.Mat.ones(size, size, cv.CV_8U));
+            cv.morphologyEx(small, light, cv.MORPH_CLOSE, square(kernelSize)); // 抹掉文字
+
+            const gray = keep(), flat = keep();
+            cv.cvtColor(small, gray, cv.COLOR_RGB2GRAY);
+            cv.cvtColor(light, flat, cv.COLOR_RGB2GRAY);
+            const histogram = new Uint32Array(256);
+            for (const value of flat.data) histogram[value]++;
+            const paper = Math.max(1, percentile(histogram, 0.95));
+
+            // 邊緣有多清楚：很窄的範圍內就變化完，才是印刷的邊緣
+            const spread = (mat, size) => {
+                const high = keep(), low = keep(), kernel = square(size);
+                cv.dilate(mat, high, kernel);
+                cv.erode(mat, low, kernel);
+                return { high: high.data.slice(), low: low.data.slice() };
+            };
+            const near = spread(flat, 5), far = spread(flat, Math.max(9, Math.round(shortSide / 36)) | 1);
+
+            const brightNearby = spread(gray, 7).high;
+
+            const count = cols * rows;
+            const dark = new Uint8Array(count), solid = new Uint8Array(count);
+            const lightData = light.data.slice(), grayData = gray.data.slice(), flatData = flat.data.slice();
+            const mask = keep(new cv.Mat(rows, cols, cv.CV_8U)), labels = keep(), stats = keep(), centers = keep();
+            for (const level of DARK_LEVELS) {
+                const limit = paper * level, bits = mask.data;
+                for (let i = 0; i < count; i++) bits[i] = flatData[i] < limit ? 255 : 0;
+                const total = cv.connectedComponentsWithStats(mask, labels, stats, centers, 4, cv.CV_32S);
+                const ids = labels.data32S.slice(), info = stats.data32S.slice();
+                for (let id = 1; id < total; id++) {
+                    const [left, top, width, height, area] = info.subarray(id * 5, id * 5 + 5);
+                    if (area < kernelSize * kernelSize) continue;
+                    const region = describeRegion({ ids, id, left, top, width, height, cols, rows, near, far, brightNearby, lightData, grayData, flatData });
+                    if (!region.isPrinted) continue;
+                    const isSolid = region.level < region.around * SOLID_LEVEL && !region.hasDarkInk;
+                    const threshold = Math.round((region.level + region.around) / 2);
+                    for (let y = top; y < top + height; y++) {
+                        for (let i = y * cols + left; i < y * cols + left + width; i++) {
+                            if (ids[i] !== id) continue;
+                            dark[i] = 255;
+                            if (isSolid) solid[i] = threshold;
+                        }
+                    }
+                }
+            }
+            fillDarkAreas(cv, light, dark, keep, square);
+            // 白字附近的底色也算在區塊裡
+            if (solid.some(Boolean)) {
+                growSolidAreas(solid, grayData, cols, rows, kernelSize * 2);
+                const areas = keep(cv.matFromArray(rows, cols, cv.CV_8U, solid));
+                cv.morphologyEx(areas, areas, cv.MORPH_CLOSE, square(Math.round(kernelSize * 2.5) | 1));
+                solid.set(areas.data);
+            }
+            blurSmooth(cv, light, shortSide / 40);
+            return { light, solid, cols, rows, delete: () => light.delete() };
+        } catch (err) {
+            light.delete();
+            throw err;
+        } finally {
+            mats.forEach(mat => mat.delete());
+        }
+    }
+
+    // 一塊比較暗的區域是印在紙上的，還是影子
+    function describeRegion({ ids, id, left, top, width, height, cols, rows, near, far, brightNearby, lightData, grayData, flatData }) {
+        const inside = new Uint32Array(256), sums = [0, 0, 0], paperSums = [0, 0, 0];
+        let area = 0, edges = 0, sharp = 0, touchesBorder = false, around = 0;
+        for (let y = top; y < top + height; y++) {
+            for (let x = left; x < left + width; x++) {
+                const i = y * cols + x;
+                if (ids[i] !== id) continue;
+                area++;
+                inside[flatData[i]]++;
+                for (let ch = 0; ch < 3; ch++) sums[ch] += lightData[i * 3 + ch];
+                if (x === 0 || y === 0 || x === cols - 1 || y === rows - 1) { touchesBorder = true; continue; }
+                if (ids[i - 1] === id && ids[i + 1] === id && ids[i - cols] === id && ids[i + cols] === id) continue;
+                edges++;
+                around += far.high[i];
+                const change = near.high[i] - near.low[i];
+                if (change >= far.high[i] * 0.07 && change >= (far.high[i] - far.low[i]) * 0.65) sharp++;
+            }
+        }
+        if (!edges) return { isPrinted: false };
+        around /= edges;
+        const level = percentile(inside, 0.5);
+        if (sharp < edges * 0.6) return { isPrinted: false };
+        // 強光下的影子邊緣也很清楚，但它從紙張外面伸進來、不會太暗，顏色也和紙張一樣
+        if (touchesBorder && level > around * 0.4) {
+            let paperCount = 0;
+            for (let i = 0; i < flatData.length; i++) {
+                if (flatData[i] < around * 0.95) continue;
+                for (let ch = 0; ch < 3; ch++) paperSums[ch] += lightData[i * 3 + ch];
+                paperCount++;
+            }
+            const tone = values => values.map(value => Math.log(Math.max(1, value)) - Math.log(Math.max(1, values[1])));
+            const own = tone(sums.map(value => value / area)), other = tone(paperSums.map(value => value / Math.max(1, paperCount)));
+            if (Math.max(...own.map((value, ch) => Math.abs(value - other[ch]))) < 0.2) return { isPrinted: false };
+        }
+        // 裡面有沒有比底色深的字（例如紅底黑字）。銳化會讓白字周圍的底色變深，所以緊鄰亮處的不算
+        let darkInk = 0;
+        const middle = (level + around) / 2;
+        for (let y = top; y < top + height; y++) {
+            for (let i = y * cols + left; i < y * cols + left + width; i++) {
+                if (ids[i] !== id || brightNearby[i] > middle) continue;
+                const base = Math.min(level, flatData[i]);
+                if (grayData[i] < base * 0.7 && base - grayData[i] > 15) darkInk++;
+            }
+        }
+        return { isPrinted: true, level, around, hasDarkInk: darkInk > area * 0.01 };
+    }
+
+    // 抹掉文字時，白字旁邊的底色會一起被抹掉；從區塊往外，把相連的深色補回來
+    function growSolidAreas(solid, grayData, cols, rows, steps) {
+        let front = [];
+        for (let i = 0; i < solid.length; i++) if (solid[i]) front.push(i);
+        for (let step = 0; step < steps && front.length; step++) {
+            const next = [];
+            for (const i of front) {
+                const x = i % cols, y = (i - x) / cols;
+                const visit = (j) => {
+                    if (solid[j] || grayData[j] >= solid[i]) return;
+                    solid[j] = solid[i];
+                    next.push(j);
+                };
+                if (x > 0) visit(i - 1);
+                if (x < cols - 1) visit(i + 1);
+                if (y > 0) visit(i - cols);
+                if (y < rows - 1) visit(i + cols);
+            }
+            front = next;
+        }
+    }
+
+    // 深色區塊的位置改用周圍紙張的顏色補上，才不會被當成影子而變亮
+    function fillDarkAreas(cv, light, areas, keep, square) {
+        const { cols, rows } = light, count = cols * rows;
+        if (!areas.includes(255)) return;
+        const isDark = keep(cv.matFromArray(rows, cols, cv.CV_8U, areas));
+        cv.dilate(isDark, isDark, square(9)); // 邊緣的混色也不要
+        const dark = isDark.data.slice();
+        if (!dark.includes(0)) return;
+        const known = keep(new cv.Mat()), colors = keep(), black = new cv.Scalar(0, 0, 0, 0);
+        keep(cv.Mat.ones(rows, cols, cv.CV_8U)).convertTo(known, cv.CV_32F);
+        light.convertTo(colors, cv.CV_32F);
+        known.setTo(black, isDark);
+        colors.setTo(black, isDark);
+        const filled = light.data.slice();
+        const pending = dark.slice();
+        // 先看附近，附近都是深色區塊時再看遠一點
+        for (let sigma = 6; pending.includes(255) && sigma < Math.max(cols, rows) * 2; sigma *= 2) {
+            blurSmooth(cv, colors, sigma);
+            blurSmooth(cv, known, sigma);
+            const weights = known.data32F, sums = colors.data32F;
+            for (let i = 0; i < count; i++) {
+                if (!pending[i] || weights[i] < 0.05) continue;
+                for (let ch = 0; ch < 3; ch++) filled[i * 3 + ch] = Math.min(255, sums[i * 3 + ch] / weights[i]);
+                pending[i] = 0;
+            }
+        }
+        light.data.set(filled);
     }
 
     // 大範圍的高斯模糊：結果本來就很平滑，縮小後再模糊、放大回來幾乎沒有差別，但快很多
@@ -35,37 +258,20 @@
         cv.resize(mat, mat, full, 0, 0, cv.INTER_LINEAR);
     }
 
-    // 去除陰影：用 morphology close 估計背景光場，再把它除掉。直接修改傳入的 RGBA Mat
+    // 去除陰影：估計每個位置的紙張有多亮，再把它除掉；本來就是深色的標題列、照片維持深色。
+    // 直接修改傳入的 RGBA Mat
     function removeShadow(cv, mat) {
-        const shortSide = Math.min(mat.cols, mat.rows);
-        const kSize = Math.max(15, Math.floor(shortSide / 40)) | 1; // 必須為奇數
-        const rgb = new cv.Mat();
-        const channels = new cv.MatVector();
-        const normalized = new cv.MatVector();
-        const kernel = cv.Mat.ones(kSize, kSize, cv.CV_8U);
+        const analysis = analyzeLight(cv, mat);
+        const background = new cv.Mat();
         try {
-            cv.cvtColor(mat, rgb, cv.COLOR_RGBA2RGB, 0);
-            cv.split(rgb, channels);
-            for (let ch = 0; ch < 3; ch++) {
-                const channel = channels.get(ch);
-                const background = new cv.Mat();
-                try {
-                    cv.morphologyEx(channel, background, cv.MORPH_CLOSE, kernel);
-                    blurSmooth(cv, background, shortSide / 40);
-                    channel.convertTo(channel, cv.CV_32F);
-                    background.convertTo(background, cv.CV_32F, 1, 1); // +1 避免除以 0
-                    cv.divide(channel, background, channel, 255, -1);
-                    channel.convertTo(channel, cv.CV_8U);
-                    normalized.push_back(channel);
-                } finally {
-                    channel.delete();
-                    background.delete();
-                }
+            cv.resize(analysis.light, background, new cv.Size(mat.cols, mat.rows), 0, 0, cv.INTER_LINEAR);
+            const image = mat.data, paper = background.data;
+            for (let i = 0, k = 0; i < image.length; i += 4, k += 3) {
+                for (let ch = 0; ch < 3; ch++) image[i + ch] = Math.min(255, image[i + ch] * 255 / (paper[k + ch] + 1) + 0.5);
             }
-            cv.merge(normalized, rgb);
-            cv.cvtColor(rgb, mat, cv.COLOR_RGB2RGBA, 0);
         } finally {
-            [rgb, channels, normalized, kernel].forEach(resource => resource.delete());
+            analysis.delete();
+            background.delete();
         }
     }
 
@@ -93,18 +299,23 @@
         return deviations.sort((a, b) => a - b)[Math.floor(deviations.length * 0.25)];
     }
 
-    // 清掉零星的小黑點；標點和筆畫比較大，不受影響
+    // 清掉零星的小黑點。緊鄰文字的小點可能是小數點，留著：少了它，1.5 會變成 15
     function removeSpecks(cv, mat, maxArea) {
         const ink = new cv.Mat(), labels = new cv.Mat(), stats = new cv.Mat(), centroids = new cv.Mat();
+        const reach = Math.ceil(Math.sqrt(maxArea) * 1.5) + 1;
+        const kernel = cv.Mat.ones(reach * 2 + 1, reach * 2 + 1, cv.CV_8U);
         try {
             cv.bitwise_not(mat, ink);
             const count = cv.connectedComponentsWithStats(ink, labels, stats, centroids, 8, cv.CV_32S);
-            const isSpeck = new Uint8Array(count);
-            for (let i = 1; i < count; i++) isSpeck[i] = stats.data32S[i * stats.cols + cv.CC_STAT_AREA] <= maxArea ? 1 : 0;
-            const pixels = mat.data, ids = labels.data32S;
-            for (let i = 0; i < ids.length; i++) if (isSpeck[ids[i]]) pixels[i] = 255;
+            const areas = Uint32Array.from({ length: count }, (_, i) => (i ? stats.data32S[i * stats.cols + cv.CC_STAT_AREA] : 0));
+            const nearText = ink.data, ids = labels.data32S;
+            for (let i = 0; i < ids.length; i++) nearText[i] = areas[ids[i]] > maxArea * 3 ? 255 : 0;
+            cv.dilate(ink, ink, kernel);
+            const isKept = new Uint8Array(count), pixels = mat.data, near = ink.data, id = labels.data32S;
+            for (let i = 0; i < id.length; i++) if (near[i] || areas[id[i]] > maxArea) isKept[id[i]] = 1;
+            for (let i = 0; i < id.length; i++) if (id[i] && !isKept[id[i]]) pixels[i] = 255;
         } finally {
-            [ink, labels, stats, centroids].forEach(resource => resource.delete());
+            [ink, labels, stats, centroids, kernel].forEach(resource => resource.delete());
         }
     }
 
@@ -112,8 +323,12 @@
     const CLEAN_NOISE = 1.5;   // 雜訊比這小就不用處理，保留最銳利的筆畫
 
     // 轉成純黑白，光線不均也可以。直接修改傳入的灰階 Mat。
+    // 每個位置和周圍比較，所以大塊的深色中間會變白；color（同一張影像的 RGBA）用來找出這些區塊，補回黑色。
     // 光線不足的照片有雜訊，直接轉換會讓白底佈滿黑點，所以依雜訊的程度先柔化、提高門檻，最後清掉剩下的小點
-    function binarize(cv, gray) {
+    function binarize(cv, gray, color) {
+        const analysis = analyzeLight(cv, color);
+        analysis.delete();
+        const original = analysis.solid.some(Boolean) ? gray.data.slice() : null;
         const shortSide = Math.min(gray.cols, gray.rows);
         const block = Math.min(51, Math.max(15, Math.floor(shortSide / 30)) | 1); // 必須為奇數
         let offset = BASE_OFFSET;
@@ -125,6 +340,18 @@
         }
         cv.adaptiveThreshold(gray, gray, 255, cv.ADAPTIVE_THRESH_GAUSSIAN_C, cv.THRESH_BINARY, block, offset);
         if (isNoisy) removeSpecks(cv, gray, Math.max(2, Math.round((shortSide / 700) ** 2)));
+        if (original) fillSolidAreas(gray, original, analysis);
+    }
+
+    // 深色區塊裡比門檻暗的地方都是黑色，白字維持白色
+    function fillSolidAreas({ data, cols, rows }, original, { solid, cols: smallCols, rows: smallRows }) {
+        for (let y = 0; y < rows; y++) {
+            const row = Math.min(smallRows - 1, Math.floor(y * smallRows / rows)) * smallCols;
+            for (let x = 0; x < cols; x++) {
+                const threshold = solid[row + Math.min(smallCols - 1, Math.floor(x * smallCols / cols))];
+                if (threshold && original[y * cols + x] < threshold) data[y * cols + x] = 0;
+            }
+        }
     }
 
     // 黑白文件存成 PNG：比 JPG 小很多，而且筆畫邊緣不會有雜點。

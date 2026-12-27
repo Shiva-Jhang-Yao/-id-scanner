@@ -55,11 +55,38 @@ function lowerQuartile(values) {
     return values[Math.floor(values.length * 0.25)];
 }
 
-// 回傳模糊的 σ (像素)；邊緣太少、無法判斷時回傳 null
-export function estimateBlurSigma(source, width, height) {
-    const cols = Math.min(GRID, Math.max(1, Math.floor(width / TILE)));
-    const rows = Math.min(GRID, Math.max(1, Math.floor(height / TILE)));
-    const tw = Math.min(TILE, width), th = Math.min(TILE, height);
+const lerp = (a, b, t) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+
+// 取樣區塊的左上角。有 quad（順時針的四角）時全部放在框內，否則平均分布在整張照片
+function getTiles(width, height, quad) {
+    if (!quad) {
+        const cols = Math.min(GRID, Math.max(1, Math.floor(width / TILE)));
+        const rows = Math.min(GRID, Math.max(1, Math.floor(height / TILE)));
+        const tw = Math.min(TILE, width), th = Math.min(TILE, height);
+        const tiles = [];
+        for (let r = 0; r < rows; r++) {
+            for (let c = 0; c < cols; c++) tiles.push([(width - tw) * (c + 0.5) / cols, (height - th) * (r + 0.5) / rows]);
+        }
+        return { tiles, tw, th };
+    }
+    const sides = quad.map((p, i) => Math.hypot(quad[(i + 1) % 4].x - p.x, quad[(i + 1) % 4].y - p.y));
+    const size = Math.max(24, Math.floor(Math.min(TILE, Math.min(...sides) / 4)));
+    const tiles = [];
+    for (let r = 0; r < GRID; r++) {
+        for (let c = 0; c < GRID; c++) {
+            const u = 0.17 + 0.66 * c / (GRID - 1), v = 0.17 + 0.66 * r / (GRID - 1);
+            const { x, y } = lerp(lerp(quad[0], quad[1], u), lerp(quad[3], quad[2], u), v);
+            tiles.push([Math.max(0, Math.min(width - size, x - size / 2)), Math.max(0, Math.min(height - size, y - size / 2))]);
+        }
+    }
+    return { tiles, tw: Math.min(size, width), th: Math.min(size, height) };
+}
+
+// 分析照片（或框內）的清晰度和明暗：
+// blurSigma：模糊的 σ (像素)，邊緣太少、無法判斷時是 null；
+// mean：平均亮度；clipped：亮到沒有細節的比例；darkest / brightest：最暗、最亮的 0.5%
+export function analyzeRegion(source, width, height, quad = null) {
+    const { tiles, tw, th } = getTiles(width, height, quad);
     const canvas = document.createElement('canvas');
     canvas.width = tw;
     canvas.height = th;
@@ -84,23 +111,36 @@ export function estimateBlurSigma(source, width, height) {
         if (sigma !== null) out.push(sigma);
     };
 
-    for (let r = 0; r < rows; r++) {
-        for (let c = 0; c < cols; c++) {
-            const x = Math.round((width - tw) * (c + 0.5) / cols);
-            const y = Math.round((height - th) * (r + 0.5) / rows);
-            ctx.drawImage(source, x, y, tw, th, 0, 0, tw, th);
-            const px = ctx.getImageData(0, 0, tw, th).data;
-            for (let i = 0, p = 0; p < gray.length; i += 4, p++) {
-                gray[p] = px[i] * 0.299 + px[i + 1] * 0.587 + px[i + 2] * 0.114;
-            }
-            for (let j = 0; j + BAND <= th; j += BAND) scan(j * tw, 1, tw, tw, alongX);
-            for (let i = 0; i + BAND <= tw; i += BAND) scan(i, tw, 1, th, alongY);
+    const histogram = new Uint32Array(256);
+    for (const [x, y] of tiles) {
+        ctx.drawImage(source, Math.round(x), Math.round(y), tw, th, 0, 0, tw, th);
+        const px = ctx.getImageData(0, 0, tw, th).data;
+        for (let i = 0, p = 0; p < gray.length; i += 4, p++) {
+            gray[p] = px[i] * 0.299 + px[i + 1] * 0.587 + px[i + 2] * 0.114;
+            histogram[Math.round(gray[p])]++;
         }
+        for (let j = 0; j + BAND <= th; j += BAND) scan(j * tw, 1, tw, tw, alongX);
+        for (let i = 0; i + BAND <= tw; i += BAND) scan(i, tw, 1, th, alongY);
     }
 
     // 水平、垂直分開看：手震常只糊單一方向
     const sigmas = [alongX, alongY].filter(list => list.length >= MIN_LINES).map(lowerQuartile);
-    if (!sigmas.length) return null;
-    const sigma = Math.max(...sigmas);
-    return Math.sqrt(Math.max(0, sigma * sigma - 1)); // 扣掉 [1 4 6 4 1] 平滑本身的 σ² (= 1)
+    const sigma = sigmas.length ? Math.max(...sigmas) : null;
+
+    const total = tiles.length * tw * th;
+    let seen = 0, sum = 0, darkest = null, brightest = 255, clippedCount = 0;
+    histogram.forEach((count, value) => {
+        seen += count;
+        sum += count * value;
+        if (value >= 250) clippedCount += count;
+        if (darkest === null && seen >= total * 0.005) darkest = value;
+        if (seen < total * 0.995) brightest = value + 1;
+    });
+    return {
+        blurSigma: sigma === null ? null : Math.sqrt(Math.max(0, sigma * sigma - 1)), // 扣掉 [1 4 6 4 1] 平滑本身的 σ² (= 1)
+        mean: sum / total,
+        clipped: clippedCount / total,
+        darkest,
+        brightest: Math.min(255, brightest)
+    };
 }
