@@ -141,7 +141,7 @@ for (const [width, height] of [[320, 568], [360, 640], [390, 664], [412, 800], [
         await checkSheet(page, ['#openFiltersBtn', '#floatingControls', '#closeFiltersBtn'], '#resultImage');
         await toExport(page);
         await check('匯出');
-        expect((await page.locator('#shareBtn').boundingBox()).height).toBeLessThan(52); // 文字沒有斷成兩行
+        expect((await page.locator('#shareBtn').boundingBox()).height).toBeLessThan(56); // 文字沒有斷成兩行
         expect((await page.locator('#exportImage').boundingBox()).height).toBeGreaterThan(180);
         await addPage(page);
         await check('首頁：有多頁文件');

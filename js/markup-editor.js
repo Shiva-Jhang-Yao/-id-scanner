@@ -458,7 +458,7 @@ export function createMarkupEditor({ onApply, onToggle }) {
         };
         applyBtn.disabled = false;
         applyBtn.textContent = pages?.count > 1 ? `套用到全部 ${pages.count} 頁` : '套用';
-        pagesTitle.textContent = pages ? `💧 浮水印：全部 ${pages.count} 頁` : '';
+        pagesTitle.textContent = pages ? `浮水印：全部 ${pages.count} 頁` : '';
         pagesTitle.classList.toggle('is-hidden', !pages);
         byId('markupTabs').classList.toggle('is-hidden', !!pages);
         showWatermark(markup.watermark);

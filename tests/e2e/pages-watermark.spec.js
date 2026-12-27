@@ -58,7 +58,7 @@ test('每一頁浮水印：一次加到全部，遮蓋保留，可以更換和�
     await download(page, () => page.click('#btnPreviewExportPdf'));
 
     await page.click('#btnPagesWatermark');
-    await expect(page.locator('#markupPagesTitle')).toHaveText('💧 浮水印：全部 3 頁');
+    await expect(page.locator('#markupPagesTitle')).toHaveText('浮水印：全部 3 頁');
     await expect(page.locator('#markupTabs')).toBeHidden();
     await expect(page.locator('#markupApply')).toHaveText('套用到全部 3 頁');
     await page.click('[data-purpose="租屋"]');

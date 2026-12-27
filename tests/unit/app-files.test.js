@@ -20,10 +20,10 @@ test('離線快取清單裡的檔案都存在', () => {
     assert.deepEqual(cachedFiles.filter(file => !existsSync(path.join(ROOT, file))), []);
 });
 
-test('所有程式與樣式都在離線快取清單裡', () => {
+test('所有程式、樣式和字型都在離線快取清單裡', () => {
     const files = ['js', 'css', 'vendor'].flatMap(dir =>
         readdirSync(path.join(ROOT, dir), { recursive: true, withFileTypes: true })
-            .filter(entry => entry.isFile() && /\.(js|css)$/.test(entry.name))
+            .filter(entry => entry.isFile() && /\.(js|css|woff2)$/.test(entry.name))
             .map(entry => path.relative(ROOT, path.join(entry.parentPath, entry.name)).split(path.sep).join('/')));
     assert.deepEqual(files.filter(file => !cachedFiles.includes(file)), []);
 });

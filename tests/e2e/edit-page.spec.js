@@ -24,7 +24,7 @@ async function editPage(page, number) {
 }
 
 // 在放大檢視按「重拍」，選好照片後等分析完成
-async function retake(page, photo, message, source = '📸 拍照') {
+async function retake(page, photo, message, source = '拍照') {
     const buffer = await createPhoto(page, photo);
     await page.click('#retakePageBtn');
     await expect(page.locator('#choiceMessage')).toContainText(message);
@@ -63,7 +63,7 @@ test('重拍：更新後只換那一頁，位置和濾鏡不變；取消時維�
     expect(JSON.stringify(await getPages(page)) === JSON.stringify(before)).toBe(true);
 
     await thumb(page, 1).click();
-    await retake(page, NOTE, '重拍第 1 頁', '🖼️ 從相簿選');
+    await retake(page, NOTE, '重拍第 1 頁', '從相簿選');
     await crop(page);
     await expect(filter(page)).toHaveText('文件');
     await expect(page.locator('#resultMarkupInfo')).toContainText('遮蓋已經清除');

@@ -1,5 +1,5 @@
 const CACHE_PREFIX = 'id-scanner-';
-const CACHE_NAME = `${CACHE_PREFIX}v2.27.0`; // 更新版本號以觸發 PWA 強制更新
+const CACHE_NAME = `${CACHE_PREFIX}v2.28.0`; // 更新版本號以觸發 PWA 強制更新
 
 // App 自己的檔案：檔名不變、內容會變，安裝時必須略過 HTTP 快取，否則新版快取可能裝進舊檔
 const appFiles = [
@@ -40,7 +40,8 @@ const appFiles = [
 // 一律由本站提供；跨網域且沒有 CORS 標頭的檔案會讓整個 Service Worker 安裝失敗。
 const vendorFiles = [
     './vendor/opencv-4.8.0.js',
-    './vendor/jspdf-2.5.1.umd.min.js'
+    './vendor/jspdf-2.5.1.umd.min.js',
+    './vendor/outfit-digits-600.woff2'
 ];
 
 self.addEventListener('install', event => {

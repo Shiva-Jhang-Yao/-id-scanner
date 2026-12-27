@@ -292,7 +292,7 @@ export function initScannerApp() {
         if (!pages.length) documentWatermark = null;
         [...pageSources.keys()].filter(page => !pages.includes(page)).forEach(page => pageSources.delete(page));
         pdfPageCount.textContent = pages.length;
-        pdfBadgeToggle.setAttribute('aria-label', `多頁文件 ${pages.length} 頁`);
+        pdfBadgeToggle.setAttribute('aria-label', `多頁 ${pages.length} 頁文件`);
         updatePdfCartVisibility();
         saveDraft();
     }
@@ -648,8 +648,8 @@ export function initScannerApp() {
     });
 
     const askPhotoSource = message => askChoice(message, [
-        { value: 'camera', label: '📸 拍照' },
-        { value: 'gallery', label: '🖼️ 從相簿選' }
+        { value: 'camera', label: '拍照' },
+        { value: 'gallery', label: '從相簿選' }
     ]);
 
     async function startPageRetake(page, files) {
@@ -800,7 +800,7 @@ export function initScannerApp() {
         btnSkipPhoto.classList.toggle('is-hidden', isCard || !!editingPage);
         btnRetake.textContent = editingPage ? '取消' : '換照片';
         btnRetake.title = editingPage ? '不修改，直接返回' : '回到首頁選另一張照片';
-        document.getElementById('queueText').textContent = `${isCard ? '🪪' : '🖼️'} ${position}`;
+        document.getElementById('queueText').textContent = position;
         for (const [id, title] of [['resultTitle', '調整'], ['exportTitle', '匯出']]) {
             document.getElementById(id).textContent = position ? `${title} · ${position}` : title;
         }
@@ -808,17 +808,17 @@ export function initScannerApp() {
         // 正在累積多頁時，調整好就能直接加入，不用每一頁都經過匯出畫面
         const isCollecting = !!editingPage || queue.total > 1 || isAddingToDocument();
         quickAddBtn.classList.toggle('is-hidden', isCard || !isCollecting);
-        quickAddBtn.textContent = editingPage ? `✓ 更新${position}`
+        quickAddBtn.textContent = editingPage ? `更新${position}`
             : queue.waiting.length ? '加入，接著下一張' : `加入第 ${state.pdfPages.length + 1} 頁${queue.fromCamera ? '，接著拍' : ''}`;
         toExportBtn.classList.toggle('is-hidden', isCard || !!editingPage);
         document.getElementById('cancelEditBtn').classList.toggle('is-hidden', !editingPage);
         toExportBtn.classList.toggle('button-primary', !isCollecting);
         toExportBtn.classList.toggle('button-muted', isCollecting);
-        toExportBtn.textContent = isCollecting ? '單獨匯出' : '下一步：匯出 →';
+        toExportBtn.textContent = isCollecting ? '單獨匯出' : '下一步：匯出';
         cardSideDoneBtn.classList.toggle('is-hidden', !isCard);
         if (isCard) {
             const next = SIDE_NAMES[cardMode.getNextSide()];
-            cardSideDoneBtn.textContent = editingPage ? `✓ 更新${getSideName()}` : `✓ ${getSideName()}完成${next ? `，接著掃${next}` : ''}`;
+            cardSideDoneBtn.textContent = editingPage ? `更新${getSideName()}` : `${getSideName()}完成${next ? `，接著掃${next}` : ''}`;
         }
     }
 
@@ -944,10 +944,10 @@ export function initScannerApp() {
     function updateMarkupInfo(wasCleared = false) {
         const info = document.getElementById('resultMarkupInfo');
         const applied = [];
-        if (resultMarkup.boxes.length) applied.push(`⬛ 已遮蓋 ${resultMarkup.boxes.length} 處`);
+        if (resultMarkup.boxes.length) applied.push(`已遮蓋 ${resultMarkup.boxes.length} 處`);
         const label = getWatermarkLabel(resultMarkup.watermark);
-        if (label) applied.push(`💧 浮水印：${label}`);
-        if (wasCleared) applied.unshift(`⚠️ 裁切範圍變了，之前的遮蓋已經清除，需要的話請重新加上。`);
+        if (label) applied.push(`浮水印：${label}`);
+        if (wasCleared) applied.unshift(`裁切範圍變了，之前的遮蓋已經清除，需要的話請重新加上。`);
         info.textContent = applied.join('　');
         info.className = `source-quality-note ${wasCleared ? 'warning' : 'ok'}`;
         updateResultInfo();
@@ -1050,7 +1050,10 @@ export function initScannerApp() {
         exportImage.src = dataUrl;
         await exportImage.decode().catch(() => {});
         if (exportImage.src !== dataUrl) return;
-        document.getElementById('exportMeta').textContent = `${exportImage.naturalWidth} x ${exportImage.naturalHeight} 像素 · ${formatBytes(getDataUrlBytes(dataUrl))}`;
+        const [size, unit] = formatBytes(getDataUrlBytes(dataUrl)).split(' ');
+        const number = Object.assign(document.createElement('span'), { className: 'figure', textContent: size });
+        const dimensions = Object.assign(document.createElement('span'), { className: 'figure-note', textContent: `${exportImage.naturalWidth} x ${exportImage.naturalHeight} 像素` });
+        document.getElementById('exportMeta').replaceChildren(number, ` ${unit}`, dimensions);
     }
 
     function updateShareButtons() {
@@ -1243,8 +1246,8 @@ export function initScannerApp() {
         const auto = aspectRatioSelect.querySelector('option[value="auto"]');
         const label = points.length === 4 && imageObj.width
             ? detectAspectRatio(points, imageObj.width, imageObj.height).label : '';
-        auto.textContent = label ? `🎯 自動：${label}` : '🎯 自動比例';
-        const selected = aspectRatioSelect.selectedOptions[0].textContent.replace(/^\S+ /, '');
+        auto.textContent = label ? `自動：${label}` : '自動比例';
+        const selected = aspectRatioSelect.selectedOptions[0].textContent;
         document.getElementById('ratioHint').textContent = `裁切比例：${selected.replace('自動：', '')}`;
     }
     aspectRatioSelect.addEventListener('change', updateRatioLabel);
@@ -1253,7 +1256,7 @@ export function initScannerApp() {
     function updateQualityCheckNotice() {
         updateRatioLabel();
         editorIssues = [...state.imageQualityIssues, ...getCropQualityIssues()];
-        document.getElementById('resultQualityInfo').textContent = editorIssues.length ? `⚠️ ${editorIssues.join(' ')}` : '';
+        document.getElementById('resultQualityInfo').textContent = editorIssues.join(' ');
         updateResultInfo();
         updateEditorRow();
     }
@@ -1270,7 +1273,7 @@ export function initScannerApp() {
             : detectionFailed ? 'detectFailedNotice'
                 : editorIssues.length ? 'qualityCheckNotice' : 'editorHint';
         for (const [id, element] of Object.entries(editorRows)) element.classList.toggle('is-hidden', id !== active);
-        warningButton.textContent = `⚠️ ${editorIssues.join(' ')}`;
+        warningButton.textContent = editorIssues.join(' ');
         if (active !== 'qualityCheckNotice') setWarningOpen(false);
     }
     function setDetectionFailed(failed) {
@@ -2699,7 +2702,7 @@ export function initScannerApp() {
     }
 
     // 下載不會有畫面，要告訴使用者存好了、檔名是什麼
-    const showSaved = fileName => showToast(`✓ 已儲存「${fileName}」`);
+    const showSaved = fileName => showToast(`已儲存「${fileName}」`);
 
     function pdfToFile(pdf, name) {
         return new File([pdf.output('blob')], name, { type: 'application/pdf' });
@@ -2822,7 +2825,7 @@ export function initScannerApp() {
         if (state.pdfPages.length === 0) return;
         const labels = busyButtons.map(btn => btn.textContent);
         pagesButtons.forEach(btn => { btn.disabled = true; });
-        busyButtons.forEach(btn => { btn.textContent = '⏳ 處理中...'; });
+        busyButtons.forEach(btn => { btn.textContent = '處理中…'; });
         try {
             const pages = [...state.pdfPages];
             const done = await task(pages);
@@ -2972,6 +2975,7 @@ export function initScannerApp() {
     // 處理多頁文件預覽與刪除邏輯
     function renderPdfPreview() {
         pdfPreviewGallery.innerHTML = '';
+        document.getElementById('previewPageCount').textContent = state.pdfPages.length;
         pdfPreviewActions.classList.toggle('is-hidden', state.pdfPages.length === 0);
         if (state.pdfPages.length === 0) {
             pdfPreviewEmpty.style.display = 'block';
@@ -2979,12 +2983,7 @@ export function initScannerApp() {
             pdfPreviewEmpty.style.display = 'none';
             state.pdfPages.forEach((dataUrl, index) => {
                 const item = document.createElement('div');
-                item.style.position = 'relative';
-                item.style.border = '2px solid var(--border-color)'; // 加粗邊框，避免切換虛線時跳動
-                item.style.borderRadius = '8px';
-                item.style.overflow = 'hidden';
-                item.style.backgroundColor = 'var(--card-bg)';
-                item.style.cursor = 'grab'; // 提示這是一個可抓取的物件
+                item.className = 'pdf-page';
                 item.draggable = true; // 啟用 HTML5 原生拖曳功能
 
                 const img = document.createElement('img');
@@ -2994,23 +2993,16 @@ export function initScannerApp() {
                 makeImageButton(img, () => openResultViewer(dataUrl, undefined, index));
 
                 const pageNum = document.createElement('div');
-                pageNum.style.display = 'flex';
-                pageNum.style.alignItems = 'center';
-                pageNum.style.justifyContent = 'space-between';
+                pageNum.className = 'pdf-page-bar';
                 const pageLabel = document.createElement('span');
                 pageLabel.textContent = `第 ${index + 1} 頁`;
                 pageNum.append(
-                    createMoveButton('◀', '往前移', index, index - 1),
+                    createMoveButton('‹', '往前移', index, index - 1),
                     pageLabel,
-                    createMoveButton('▶', '往後移', index, index + 1)
+                    createMoveButton('›', '往後移', index, index + 1)
                 );
-                pageNum.style.backgroundColor = 'var(--hint-bg)';
-                pageNum.style.fontSize = '0.85rem';
-                pageNum.style.fontWeight = 'bold';
-                pageNum.style.color = 'var(--text-main)';
-
                 const delBtn = document.createElement('button');
-                delBtn.innerHTML = '🗑️';
+                delBtn.textContent = '×';
                 delBtn.setAttribute('aria-label', `刪除第 ${index + 1} 頁`);
                 delBtn.className = 'pdf-delete-btn';
 
@@ -3026,13 +3018,11 @@ export function initScannerApp() {
 
                 item.addEventListener('dragover', (e) => {
                     e.preventDefault(); // 必須阻止預設行為才能觸發 drop
-                    item.style.borderColor = '#007bff';
-                    item.style.borderStyle = 'dashed';
+                    item.classList.add('is-drop-target');
                 });
 
                 item.addEventListener('dragleave', () => {
-                    item.style.borderColor = 'var(--border-color)';
-                    item.style.borderStyle = 'solid';
+                    item.classList.remove('is-drop-target');
                 });
 
                 item.addEventListener('drop', (e) => {

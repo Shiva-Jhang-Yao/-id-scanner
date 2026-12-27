@@ -30,12 +30,12 @@ test('證件正反面：拍正面、接著直接拍反面，存成一張 A4', as
     await capture(page, '#cardCameraBtn', CARD);
     await expect(page.locator('#resultTitle')).toHaveText('調整 · 證件正面');
     for (const id of ['#toExportBtn', '#quickAddBtn']) await expect(page.locator(id)).toBeHidden();
-    await expect(page.locator('#cardSideDoneBtn')).toHaveText('✓ 正面完成，接著掃反面');
+    await expect(page.locator('#cardSideDoneBtn')).toHaveText('正面完成，接著掃反面');
     const front = await resultSrc(page);
 
     await capture(page, '#cardSideDoneBtn', BACK); // 不用再按一次，相機直接打開
     await expect(page.locator('#resultTitle')).toHaveText('調整 · 證件反面');
-    await expect(page.locator('#cardSideDoneBtn')).toHaveText('✓ 反面完成');
+    await expect(page.locator('#cardSideDoneBtn')).toHaveText('反面完成');
     const back = await resultSrc(page);
     await finishSide(page);
 
@@ -76,7 +76,7 @@ test('證件正反面：相簿一次選兩張，多選的不使用', async ({ pa
     await crop(page);
     await clearStatus(page);
     await finishSide(page);
-    await expect(page.locator('#queueText')).toHaveText('🪪 證件反面');
+    await expect(page.locator('#queueText')).toHaveText('證件反面');
     await ready(page);
     await crop(page);
     await finishSide(page);
@@ -138,7 +138,7 @@ test('證件正反面：只要正面、重拍，以及不像證件時的提醒',
     await chooser.setFiles(await upload(page, CARD));
     await ready(page);
     await crop(page);
-    await expect(page.locator('#cardSideDoneBtn')).toHaveText('✓ 正面完成');
+    await expect(page.locator('#cardSideDoneBtn')).toHaveText('正面完成');
     await finishSide(page);
     await expect(page.locator('#cardModeWarning')).toBeHidden();
     expect((await download(page, () => page.click('#cardSaveBtn'))).suggestedFilename()).toBe(`證件影本_${DATE}.pdf`);
@@ -346,7 +346,7 @@ test('證件重新調整：設定都還在，取消時維持原樣，更新後�
         expect(await resultSrc(page) === before[0]).toBe(true);
         await expect(filter(page)).toHaveText('黑白');
         await expect(page.locator('#resultMarkupInfo')).toContainText('已遮蓋 1 處');
-        await expect(page.locator('#cardSideDoneBtn')).toHaveText('✓ 更新正面');
+        await expect(page.locator('#cardSideDoneBtn')).toHaveText('更新正面');
         for (const id of ['#toExportBtn', '#quickAddBtn']) await expect(page.locator(id)).toBeHidden();
         await leave();
         await expect(page.locator('#cardModeHint')).toContainText('已經匯出');
@@ -377,7 +377,7 @@ test('證件重新調整：設定都還在，取消時維持原樣，更新後�
     await editSide(page, '反面');
     await expect(page.locator('#resultMarkupInfo')).toContainText('已遮蓋 1 處');
     await page.click('#reeditBtn');
-    await expect(page.locator('#queueText')).toHaveText('🪪 證件反面');
+    await expect(page.locator('#queueText')).toHaveText('證件反面');
     await expect(page.locator('#btnRetake')).toHaveText('取消');
     await crop(page);
     await expect(page.locator('#resultMarkupInfo')).toContainText('之前的遮蓋已經清除');
