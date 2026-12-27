@@ -5,14 +5,14 @@ import {
 } from './ui.js';
 import { prepareImageFile } from './image-loader.js';
 import { getJsPdfConstructor, loadImageFromDataUrl, isCardShaped, createA4Pdf, createCardSheetPdf } from './pdf-export.js';
-import { detectAspectRatio, getCutOffSides } from './aspect-ratio.js';
+import { detectAspectRatio, getCropGeometry, getCutOffSides, orderCorners } from './aspect-ratio.js';
 import { disposeCvResources } from './detection/opencv.js';
 import { detectDocument, snapCorner } from './detection/document-detector.js';
 import './image-filters.js';
 import { createFilterControls } from './filter-controls.js';
 import { createDraftStore } from './draft-store.js';
 import { compressImage, compressImages, createQualityPicker, getDataUrlBytes } from './export-quality.js';
-import { estimateBlurSigma } from './sharpness.js';
+import { analyzeRegion } from './sharpness.js';
 import { createShortcuts } from './shortcuts.js';
 import { createBackNavigation } from './navigation.js';
 import { createEmptyMarkup, getWatermarkLabel, hasMarkup, renderMarkup, rotateImage, rotateMarkup } from './markup.js';
@@ -696,7 +696,8 @@ export function initScannerApp() {
         resetTransform();
         drawCanvas();
         updateSourceQualityNotice();
-        state.imageQualityIssues = analyzeImageQuality();
+        isFrameSet = true;
+        checkImageQuality();
         aspectRatioSelect.value = source.ratio;
         filterControls.setState(source.filters);
         appliedFilters = source.filters;
@@ -1096,18 +1097,11 @@ export function initScannerApp() {
         return `${Math.round(width)} x ${Math.round(height)}`;
     }
 
-    function getSourceImageMaxDimension(originalWidth, originalHeight) {
-        const selectedRatio = parseFloat(document.getElementById('aspectRatio').value);
+    // 照片長邊最多用幾像素處理；800 萬畫素（3264 × 2448）和更大的照片用同樣的標準
+    function getSourceImageMaxDimension() {
         const deviceMemory = Number(navigator.deviceMemory) || 4;
-        const isHighDetailDocument = selectedRatio === 1.414 || selectedRatio === 0;
-        const megapixels = (originalWidth * originalHeight) / 1000000;
-        const isHighResolutionPhoto = megapixels >= 8;
-
-        if (deviceMemory < 4) {
-            return isHighDetailDocument ? 2400 : 2000;
-        }
-
-        return (isHighDetailDocument || isHighResolutionPhoto) ? 3000 : 2400;
+        if (deviceMemory >= 4) return 3000;
+        return ['1.414', '0'].includes(aspectRatioSelect.value) ? 2400 : 2000; // 手機記憶體少，只有 A4 才用大一點
     }
 
     function getSourceQualityMessage() {
@@ -1123,41 +1117,12 @@ export function initScannerApp() {
         notice.style.display = message ? 'block' : 'none';
     }
 
-    function analyzeImageQuality() {
+    // 抓到邊之後只檢查框內：桌面太亮、太暗或很清楚，都和文件無關
+    function analyzeImageQuality(quad = null) {
         if (!imageObj.width || !imageObj.height) return [];
 
         const issues = [];
-        const maxDim = 320;
-        const scale = Math.min(maxDim / imageObj.width, maxDim / imageObj.height, 1);
-        const width = Math.max(1, Math.round(imageObj.width * scale));
-        const height = Math.max(1, Math.round(imageObj.height * scale));
-        const sampleCanvas = document.createElement('canvas');
-        sampleCanvas.width = width;
-        sampleCanvas.height = height;
-        const sampleCtx = sampleCanvas.getContext('2d', { willReadFrequently: true });
-        sampleCtx.drawImage(imageObj, 0, 0, width, height);
-
-        const pixels = sampleCtx.getImageData(0, 0, width, height).data;
-        let sum = 0;
-        let sumSq = 0;
-        let veryBright = 0;
-        let veryDark = 0;
-
-        for (let i = 0; i < pixels.length; i += 4) {
-            const value = pixels[i] * 0.299 + pixels[i + 1] * 0.587 + pixels[i + 2] * 0.114;
-            sum += value;
-            sumSq += value * value;
-            if (value > 245) veryBright++;
-            if (value < 10) veryDark++;
-        }
-
-        const total = width * height;
-        const mean = sum / total;
-        const stdDev = Math.sqrt(Math.max(0, sumSq / total - mean * mean));
-        const brightRatio = veryBright / total;
-        const darkRatio = veryDark / total;
-
-        const blurSigma = estimateBlurSigma(imageObj, imageObj.width, imageObj.height);
+        const { blurSigma, mean, clipped, darkest, brightest } = analyzeRegion(imageObj, imageObj.width, imageObj.height, quad);
         const minSide = Math.min(imageObj.width, imageObj.height);
         const maxSide = Math.max(imageObj.width, imageObj.height);
 
@@ -1169,14 +1134,14 @@ export function initScannerApp() {
         } else if (blurSigma !== null && blurSigma >= 2) {
             issues.push('照片銳利度偏低，若文字很小，建議放大對焦後重拍。');
         }
-        if (brightRatio > 0.45 && mean > 210) {
-            issues.push('亮部比例過高，若有反光或文字泛白，建議避開強光重拍。');
-        }
-        if (darkRatio > 0.35 && mean < 70) {
+        // 白紙本來就很亮；連字都變淡才是曝光過度（照片糊的時候字也會變淡，不算）
+        const isBlurry = blurSigma !== null && blurSigma >= 2;
+        if (!isBlurry && clipped > 0.45 && darkest > 110) {
+            issues.push('照片太亮、文字泛白，建議避開強光重拍。');
+        } else if (brightest < 100 && mean < 70) {
             issues.push('畫面偏暗，建議增加照明後重拍。');
-        }
-        if (stdDev < 18) {
-            issues.push('整體對比偏低，文件邊界或文字可能不容易辨識。');
+        } else if (brightest - darkest < 40) {
+            issues.push('整體對比偏低，文字可能不容易辨識。');
         }
 
         return issues;
@@ -1251,6 +1216,20 @@ export function initScannerApp() {
         document.getElementById('ratioHint').textContent = `裁切比例：${selected.replace('自動：', '')}`;
     }
     aspectRatioSelect.addEventListener('change', updateRatioLabel);
+
+    // 框的位置變了就重新檢查框內的品質；連續調整時，停下來才檢查一次
+    const QUALITY_CHECK_DELAY_MS = 300;
+    let isFrameSet = false; // 已經抓到邊或自己調整過；否則框只是預設的位置，要看整張照片
+    let qualityCheckTimer = null;
+    function checkImageQuality() {
+        clearTimeout(qualityCheckTimer);
+        state.imageQualityIssues = analyzeImageQuality(isFrameSet ? orderCorners(points) : null);
+        updateQualityCheckNotice();
+    }
+    function scheduleQualityCheck() {
+        clearTimeout(qualityCheckTimer);
+        qualityCheckTimer = setTimeout(checkImageQuality, QUALITY_CHECK_DELAY_MS);
+    }
 
     let editorIssues = [];
     function updateQualityCheckNotice() {
@@ -1333,7 +1312,7 @@ export function initScannerApp() {
             historyIndex--;
             points = JSON.parse(JSON.stringify(pointsHistory[historyIndex]));
             hideSnapToast();
-            drawCanvas(); updateUndoRedoUI(); updateQualityCheckNotice();
+            drawCanvas(); updateUndoRedoUI(); updateQualityCheckNotice(); scheduleQualityCheck();
         }
     });
     btnRedo.addEventListener('click', () => {
@@ -1341,7 +1320,7 @@ export function initScannerApp() {
             historyIndex++;
             points = JSON.parse(JSON.stringify(pointsHistory[historyIndex]));
             hideSnapToast();
-            drawCanvas(); updateUndoRedoUI(); updateQualityCheckNotice();
+            drawCanvas(); updateUndoRedoUI(); updateQualityCheckNotice(); scheduleQualityCheck();
         }
     });
 
@@ -1473,7 +1452,9 @@ export function initScannerApp() {
         const ok = await runDetectionByAlgo();
         if (ok) {
             pointsDirty = false;
+            isFrameSet = true;
             savePointsState();
+            checkImageQuality();
             finishImageAnalysisStatus(getDetectedMessage());
         } else {
             updateQualityCheckNotice();
@@ -1665,13 +1646,14 @@ export function initScannerApp() {
         const w = imageObj.width, h = imageObj.height;
         const m = Math.min(w, h) * 0.1;
         points = [ {x: m, y: m}, {x: w-m, y: m}, {x: w-m, y: h-m}, {x: m, y: h-m} ];
-        detectionFailed = false;
+        detectionFailed = isFrameSet = false;
+        clearTimeout(qualityCheckTimer);
+        state.imageQualityIssues = []; // 上一張的
         selectHandle();
         allowDeferredAutoDetect = true;
         pendingOpenCvAutoDetect = false;
         drawCanvas();
         updateSourceQualityNotice();
-        state.imageQualityIssues = analyzeImageQuality();
 
         setImageAnalysisStatus('正在分析圖片', '正在自動抓取文件邊界，完成後會顯示可調整的角點。');
         await waitForPaint();
@@ -1697,7 +1679,8 @@ export function initScannerApp() {
         pointsHistory = [];
         historyIndex = -1;
         savePointsState();
-
+        isFrameSet = autoDetected || pointsDirty;
+        checkImageQuality();
         if (!pendingOpenCvAutoDetect) {
             setDetectionFailed(!autoDetected);
             finishImageAnalysisStatus(autoDetected ? getDetectedMessage() : '圖片已載入，可以手動調整角點。');
@@ -2135,7 +2118,9 @@ export function initScannerApp() {
         const pulledFar = targets.map(snapPoint).some(Boolean);
         pointsDirty = true;
         detectionFailed = false; // 使用者已經自己調整了
+        isFrameSet = true;
         savePointsState(); // 每次拖曳完成後，儲存狀態供復原
+        scheduleQualityCheck();
         if (pulledFar) showSnapToast(beforeSnap);
     }
 
@@ -2262,7 +2247,7 @@ export function initScannerApp() {
             if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; }
             if (repeatTimer) { clearInterval(repeatTimer); repeatTimer = null; }
             // 一次按壓（含長按連發）只算一步，避免長按把復原紀錄洗掉
-            if (moved) { moved = false; savePointsState(); }
+            if (moved) { moved = false; isFrameSet = true; savePointsState(); scheduleQualityCheck(); }
         };
         btn.addEventListener('pointerdown', (e) => {
             e.preventDefault();
@@ -2281,8 +2266,7 @@ export function initScannerApp() {
     // 蒐集本次裁切的所有參數；讓 worker 版與主緒 fallback 版共用同一個來源
     function collectProcessParams() {
         return {
-            points: points.map(p => ({ x: p.x, y: p.y })),
-            aspectRatio: getSelectedAspectRatio(),
+            ...getCropGeometry(points, imageObj.width, imageObj.height, getSelectedAspectRatio()),
             filters: filterControls.getParams()
         };
     }
@@ -2380,9 +2364,7 @@ export function initScannerApp() {
                 const bitmap = await createImageBitmap(imageObj);
                 const workerRes = await postWorker('process', {
                     imageBitmap: bitmap,
-                    points: params.points,
-                    aspectRatio: params.aspectRatio,
-                    filters: params.filters
+                    ...params
                 }, [bitmap]);
                 // 轉成 data URL 讓分享 / 儲存 / 加入多頁通用
                 const dataUrl = await blobToDataURL(workerRes.blob);
@@ -2417,65 +2399,10 @@ export function initScannerApp() {
             src = cv.imread(imageObj);
 
             // --------------------------------------------------
-            // 步驟 1：順時針排序 4 個點，並以照片中的「上方」當頂邊
+            // 步驟 1、2：執行透視變換 (Perspective Transform)
             // --------------------------------------------------
-            // 1.1 計算中心點
-            let cx = (points[0].x + points[1].x + points[2].x + points[3].x) / 4;
-            let cy = (points[0].y + points[1].y + points[2].y + points[3].y) / 4;
-
-            // 1.2 依據角度順時針排序
-            let sortedPoints = [...points].sort((a, b) => {
-                return Math.atan2(a.y - cy, a.x - cx) - Math.atan2(b.y - cy, b.x - cx);
-            });
-
-            // 1.3 以照片中的「上方」當頂邊，直式文件維持直式。
-            // 頂邊 = 最朝右的那條邊（順時針走時，頂邊由左往右、底邊由右往左）
-            const rightward = sortedPoints.map((p, i) => {
-                const next = sortedPoints[(i + 1) % 4];
-                return (next.x - p.x) / (Math.hypot(next.x - p.x, next.y - p.y) || 1);
-            });
-            const topIdx = [0, 1, 2, 3].reduce((best, i) =>
-                rightward[i] - rightward[(i + 2) % 4] > rightward[best] - rightward[(best + 2) % 4] ? i : best);
-            sortedPoints.push(...sortedPoints.splice(0, topIdx));
-
-            let tl = sortedPoints[0];
-            let tr = sortedPoints[1];
-            let br = sortedPoints[2];
-            let bl = sortedPoints[3];
-
-            srcTri = cv.matFromArray(4, 1, cv.CV_32FC2, [tl.x, tl.y, tr.x, tr.y, br.x, br.y, bl.x, bl.y]);
-
-            // 計算兩側寬度與高度，取最大值作為校正後的基準解析度
-            let wA = Math.hypot(br.x - bl.x, br.y - bl.y);
-            let wB = Math.hypot(tr.x - tl.x, tr.y - tl.y);
-            let maxWidth = Math.max(wA, wB);
-
-            let hA = Math.hypot(tr.x - br.x, tr.y - br.y);
-            let hB = Math.hypot(tl.x - bl.x, tl.y - bl.y);
-            let maxHeight = Math.max(hA, hB);
-
-            const selectedRatio = params.aspectRatio;
-            let finalW, finalH;
-            if (selectedRatio === 0) {
-                // 自由比例：以偵測到的四邊形實際比例決定
-                finalW = Math.round(maxWidth);
-                finalH = Math.round(maxHeight);
-            } else {
-                // 鎖定使用者選的比例：把裁切結果強制成該長寬比，避免文件被壓扁
-                // 取較長邊當基準，讓輸出解析度不會被壓縮到失真
-                const baseLong = Math.max(maxWidth, maxHeight);
-                if (maxWidth >= maxHeight) {
-                    finalW = Math.round(baseLong);
-                    finalH = Math.round(baseLong / selectedRatio);
-                } else {
-                    finalH = Math.round(baseLong);
-                    finalW = Math.round(baseLong / selectedRatio);
-                }
-            }
-
-            // --------------------------------------------------
-            // 步驟 2：執行透視變換 (Perspective Transform)
-            // --------------------------------------------------
+            const { corners, width: finalW, height: finalH } = params;
+            srcTri = cv.matFromArray(4, 1, cv.CV_32FC2, corners.flatMap(p => [p.x, p.y]));
             dstTri = cv.matFromArray(4, 1, cv.CV_32FC2, [0, 0, finalW - 1, 0, finalW - 1, finalH - 1, 0, finalH - 1]);
             perspectiveTransform = cv.getPerspectiveTransform(srcTri, dstTri);
 
@@ -2484,7 +2411,7 @@ export function initScannerApp() {
             cv.warpPerspective(src, warped, perspectiveTransform, new cv.Size(finalW, finalH), cv.INTER_CUBIC, cv.BORDER_CONSTANT, new cv.Scalar());
 
             const cornerRadii = params.filters.cleanEdges
-                ? imageFilters.findRoundedCorners(warped, src, sortedPoints) : null;
+                ? imageFilters.findRoundedCorners(warped, src, corners) : null;
             if (cornerRadii) imageFilters.removeEdgeLines(cv, warped, src, perspectiveTransform, cornerRadii);
 
             // 讓 UI 有機會呼吸，避免整條管線把主緒卡住
@@ -2603,7 +2530,7 @@ export function initScannerApp() {
             if (isGrayscale || isBinarize) {
                 grayMat = new cv.Mat();
                 cv.cvtColor(finalResult, grayMat, cv.COLOR_RGBA2GRAY, 0);
-                if (isBinarize) imageFilters.binarize(cv, grayMat);
+                if (isBinarize) imageFilters.binarize(cv, grayMat, finalResult);
                 cv.cvtColor(grayMat, finalResult, cv.COLOR_GRAY2RGBA, 0);
             }
 
@@ -2617,7 +2544,7 @@ export function initScannerApp() {
             const png = isBinarize && await imageFilters.encodeGrayPng(finalResult.data, finalResult.cols, finalResult.rows);
             const dataUrl = png ? await blobToDataURL(png) : outputCanvas.toDataURL('image/jpeg', 0.95);
             if (isCancelled()) return 'cancelled';
-            await showResultCard({ dataUrl, width: finalW, height: finalH }, refilter, isCancelled);
+            await showResultCard({ dataUrl, width: params.width, height: params.height }, refilter, isCancelled);
             if (isCancelled()) return 'cancelled';
             appliedFilters = usedFilters;
             return 'done';
