@@ -30,8 +30,10 @@ function openDatabase(name) {
     });
 }
 
-// name：資料庫名稱；多頁文件和證件正反面各用一個，互不影響
-export function createDraftStore(name) {
+// name：資料庫名稱；多頁文件和證件正反面各用一個，互不影響。
+// onSaveFailed(err)：沒辦法暫存時呼叫（例如手機空間不足）；連續失敗只通知一次，之後存成功再失敗才會再通知
+export function createDraftStore(name, { onSaveFailed } = {}) {
+    let hasFailed = false;
     const keys = new Map(); // 頁面內容 → 已經存好的 key；只寫入新的頁面，不用每次重寫全部
     let saved = [];         // 目前存在手機裡的頁面
     const ready = acquireLock(`${name}-draft`).then(owned => (owned ? openDatabase(name) : null));
@@ -83,7 +85,7 @@ export function createDraftStore(name) {
         // 讓暫存和 pages 一致；空陣列代表刪除。details 是一起存的其他設定
         save(pages, details = {}) {
             const next = [...pages];
-            return run(async (db) => {
+            const write = async (db) => {
                 if (!next.length) return clear(db);
                 const added = next.filter((page, i) => !keys.has(page) && next.indexOf(page) === i);
                 const newKeys = new Map(added.map(page => [page, `page-${crypto.randomUUID()}`]));
@@ -97,6 +99,16 @@ export function createDraftStore(name) {
                 removed.forEach(([page]) => keys.delete(page));
                 newKeys.forEach((key, page) => keys.set(page, key));
                 saved = next;
+            };
+            return run(async (db) => {
+                try {
+                    await write(db);
+                    hasFailed = false;
+                } catch (err) {
+                    if (next.length && !hasFailed) onSaveFailed?.(err);
+                    hasFailed = next.length > 0;
+                    throw err;
+                }
             });
         },
 

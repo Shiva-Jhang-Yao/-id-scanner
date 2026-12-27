@@ -5,7 +5,7 @@ import {
 } from './ui.js';
 import { prepareImageFile } from './image-loader.js';
 import { getJsPdfConstructor, loadImageFromDataUrl, isCardShaped, createA4Pdf, createCardSheetPdf } from './pdf-export.js';
-import { detectAspectRatio } from './aspect-ratio.js';
+import { detectAspectRatio, getCutOffSides } from './aspect-ratio.js';
 import { disposeCvResources } from './detection/opencv.js';
 import { detectDocument, snapCorner } from './detection/document-detector.js';
 import './image-filters.js';
@@ -162,9 +162,15 @@ export function initScannerApp() {
     const state = createAppState();
     const shortcuts = createShortcuts(); // 會改網址，要在建立返回鍵的紀錄之前
 
+    // 平常掃好的會暫存在手機裡；存不進去時要讓使用者知道，網頁被關掉就沒了
+    function warnDraftFailed(err) {
+        const reason = err?.name === 'QuotaExceededError' ? '手機空間不足，' : '';
+        showNotice(`${reason}掃好的沒辦法暫存。請先匯出，匯出前不要關掉 App。`);
+    }
+
     // 證件正反面模式：和一般掃描用同樣的裁切和調整畫面，掃好的兩面另外存放
     let nameBeforeCardMode = '';
-    const cardDraft = createDraftStore('id-scanner-card');
+    const cardDraft = createDraftStore('id-scanner-card', { onSaveFailed: warnDraftFailed });
     // 選照片：usePhotos 收到選好的照片；不指定就是掃描新的一張。每次打開都重新設定，取消後才不會用到上次的
     let nextPick = {}, usePhotos = null;
     const getPhotoInput = source => (source === 'camera' ? cameraInput : galleryInput);
@@ -292,7 +298,7 @@ export function initScannerApp() {
     }
 
     // 還沒匯出的頁面暫存在手機裡；已經匯出過的不留
-    const draft = createDraftStore('id-scanner');
+    const draft = createDraftStore('id-scanner', { onSaveFailed: warnDraftFailed });
     const saveDraft = () => draft.save(pagesExported ? [] : state.pdfPages, {
         filters: filterControls.getState(),
         documentWatermark,
@@ -1214,7 +1220,10 @@ export function initScannerApp() {
         } else if (cropAreaRatio > 0.92) {
             issues.push('文件幾乎貼滿照片，邊界可能被裁掉，建議留一點外圍背景。');
         }
-        if (minMarginRatio < 0.01) {
+        const cutOffSides = getCutOffSides(points, imageObj.width, imageObj.height);
+        if (cutOffSides.length && cutOffSides.length < 4) {
+            issues.unshift(`文件的${cutOffSides.join('和')}沒有拍完整，建議重拍。`);
+        } else if (minMarginRatio < 0.01) {
             issues.push('有角點太靠近照片邊緣，請確認證件四角沒有被拍掉。');
         }
 
@@ -1444,6 +1453,11 @@ export function initScannerApp() {
         }
     }
 
+    function getDetectedMessage() {
+        return getCutOffSides(points, imageObj.width, imageObj.height).length
+            ? '文件好像沒有拍完整，建議重拍。' : '已自動抓邊，可以直接裁切，或拖曳角點調整。';
+    }
+
     async function runPendingOpenCvAutoDetect() {
         if (!pendingOpenCvAutoDetect || !allowDeferredAutoDetect || !cvReady) return;
         if (currentView() !== 'editor') return;
@@ -1457,7 +1471,7 @@ export function initScannerApp() {
         if (ok) {
             pointsDirty = false;
             savePointsState();
-            finishImageAnalysisStatus('已自動抓邊，可以直接裁切，或拖曳角點調整。');
+            finishImageAnalysisStatus(getDetectedMessage());
         } else {
             updateQualityCheckNotice();
             setDetectionFailed(true);
@@ -1683,7 +1697,7 @@ export function initScannerApp() {
 
         if (!pendingOpenCvAutoDetect) {
             setDetectionFailed(!autoDetected);
-            finishImageAnalysisStatus(autoDetected ? '已自動抓邊，可以直接裁切，或拖曳角點調整。' : '圖片已載入，可以手動調整角點。');
+            finishImageAnalysisStatus(autoDetected ? getDetectedMessage() : '圖片已載入，可以手動調整角點。');
         }
     };
 

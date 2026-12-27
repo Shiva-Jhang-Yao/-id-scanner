@@ -4,6 +4,7 @@ import { createDetectionMatFromImage, disposeCvResources } from './opencv.js';
 // 1. 把紙上的文字、表格抹平，在數種邊緣門檻下找出候選四邊形
 // 2. 沿四邊精修成直線再求交點，圓角證件也能得到正確的角點
 // 3. 檢查四邊內外是否真的有明暗或顏色落差，從中挑出最外層的紙邊
+// 4. 旁邊的紙邊一路延伸到照片外緣時，代表那一側沒拍到，框要延伸到照片外緣，才不會切掉文字
 
 const MIN_AREA_RATIO = 0.02;
 const MAX_AREA_RATIO = 0.98;
@@ -64,22 +65,26 @@ function shapeScore(quad, w, h) {
 }
 
 // 有一邊貼著照片外緣：外側沒有畫面可以比對，通常是照片本身的邊框
-function touchesFrame(quad, w, h) {
+function hugsFrame(p, q, w, h) {
     const m = Math.max(6, Math.min(w, h) * 0.012);
-    return quad.some((p, i) => {
-        const q = quad[(i + 1) % 4];
-        return (p.x < m && q.x < m) || (p.y < m && q.y < m)
-            || (p.x > w - m && q.x > w - m) || (p.y > h - m && q.y > h - m);
-    });
+    return (p.x < m && q.x < m) || (p.y < m && q.y < m)
+        || (p.x > w - m && q.x > w - m) || (p.y > h - m && q.y > h - m);
 }
+const touchesFrame = (quad, w, h) => quad.some((p, i) => hugsFrame(p, quad[(i + 1) % 4], w, h));
+
+// 照片的四個外緣；用來當作沒拍到的那一側
+const frameLines = (w, h) => [
+    { x: w / 2, y: 0, dx: 1, dy: 0 }, { x: w / 2, y: h, dx: 1, dy: 0 },
+    { x: 0, y: h / 2, dx: 0, dy: 1 }, { x: w, y: h / 2, dx: 0, dy: 1 }
+].map(line => ({ ...line, isFrame: true }));
 
 // 使用者會把文件放在畫面中間並盡量拍大，用來排除桌上的其他小東西
 function framingScore(quad, w, h) {
     const c = centerOf(quad);
     const offCenter = Math.hypot((c.x - w / 2) / w, (c.y - h / 2) / h); // 0 = 正中央
-    const size = Math.min(1, polygonArea(quad) / (w * h) / 0.1);
-    return (1 - 0.5 * Math.min(1, offCenter * 1.6)) * (0.7 + 0.3 * size);
+    return (1 - 0.5 * Math.min(1, offCenter * 1.6)) * sizeScore(quad, w, h);
 }
+const sizeScore = (quad, w, h) => 0.7 + 0.3 * Math.min(1, polygonArea(quad) / (w * h) / 0.1);
 
 // 在縮圖上取樣的工具；img = { data (RGB), w, h }
 // Mat.data 直接指向 WASM 記憶體；之後只要記憶體擴充，它就會失效、讀不到任何值。
@@ -110,15 +115,21 @@ function createSampler({ data, w, h }) {
         }
         return best;
     };
-    return { diff, step };
+    // 直線哪一側比較亮：1、-1，落差不明顯時是 0
+    const sign = (x, y, nx, ny) => {
+        const a = offset(x + nx * 4, y + ny * 4), b = offset(x - nx * 4, y - ny * 4);
+        const d = data[a] + data[a + 1] + data[a + 2] - data[b] - data[b + 1] - data[b + 2];
+        return Math.abs(d) < MIN_STEP * 3 ? 0 : Math.sign(d);
+    };
+    return { diff, step, sign };
 }
 
-function sideSupport(sampler, p, q, samples, minStep) {
+function sideSupport(sampler, p, q, samples, minStep, from = 0.1, to = 0.9) { // 預設避開圓角
     const len = Math.hypot(q.x - p.x, q.y - p.y) || 1;
     const nx = -(q.y - p.y) / len, ny = (q.x - p.x) / len;
     let hits = 0;
     for (let k = 0; k < samples; k++) {
-        const t = 0.1 + 0.8 * k / (samples - 1); // 避開圓角
+        const t = from + (to - from) * k / (samples - 1);
         if (sampler.step(p.x + (q.x - p.x) * t, p.y + (q.y - p.y) * t, nx, ny) >= minStep) hits++;
     }
     return hits / samples;
@@ -128,6 +139,23 @@ function quadSupport(sampler, quad, samples, minStep) {
     const sides = quad.map((p, i) => sideSupport(sampler, p, quad[(i + 1) % 4], samples, minStep));
     return { min: Math.min(...sides), mean: (sides[0] + sides[1] + sides[2] + sides[3]) / 4 };
 }
+
+// 一條邊的明暗方向 -1~1。紙邊通常整條都是同一側比較亮，接近 1 或 -1；
+// 格紋桌巾的格線兩側顏色一直交替，接近 0
+function sideDirection(sampler, p, q, from = 0.1, to = 0.9) {
+    const samples = 40;
+    const len = Math.hypot(q.x - p.x, q.y - p.y) || 1;
+    const nx = -(q.y - p.y) / len, ny = (q.x - p.x) / len;
+    let sum = 0;
+    for (let k = 0; k < samples; k++) {
+        const t = from + (to - from) * k / (samples - 1);
+        sum += sampler.sign(p.x + (q.x - p.x) * t, p.y + (q.y - p.y) * t, nx, ny);
+    }
+    return sum / samples;
+}
+
+const quadConsistency = (sampler, quad) => quad
+    .reduce((sum, p, i) => sum + Math.abs(sideDirection(sampler, p, quad[(i + 1) % 4])), 0) / 4;
 
 // 在邊的附近重新找最貼合的直線。每個取樣點的強度有上限，
 // 淡淡的紙邊才不會輸給旁邊深色的印刷圖案
@@ -192,8 +220,8 @@ function refineQuad(sampler, quad, range) {
 }
 
 // outer 是否把 inner 包住（容許少許誤差）而且比較大
-function encloses(outer, inner, tolerance) {
-    if (polygonArea(outer) < polygonArea(inner) * 1.06) return false;
+function encloses(outer, inner, tolerance, minGrowth = 1.06) {
+    if (polygonArea(outer) < polygonArea(inner) * minGrowth) return false;
     return outer.every((p, i) => {
         const q = outer[(i + 1) % 4];
         const len = Math.hypot(q.x - p.x, q.y - p.y) || 1;
@@ -222,7 +250,7 @@ function mergeSegments(segments, w, h) {
         .map(l => ({ ...l, rho: (cx - l.x) * l.dy - (cy - l.y) * l.dx }));
 }
 
-function houghLines(cv, edges, w, h) {
+function houghSegments(cv, edges, w, h) {
     const found = new cv.Mat();
     try {
         const minSide = Math.min(w, h);
@@ -232,11 +260,13 @@ function houghLines(cv, edges, w, h) {
             const [x1, y1, x2, y2] = found.data32S.subarray(i * 4, i * 4 + 4);
             segments.push({ x1, y1, x2, y2 });
         }
-        return mergeSegments(segments, w, h);
+        return segments;
     } finally {
         found.delete();
     }
 }
+
+const houghLines = (cv, edges, w, h) => mergeSegments(houghSegments(cv, edges, w, h), w, h);
 
 // 隨機抽兩點連線，數有多少邊緣點落在線上；只採計顏色變化方向與直線垂直的點，雜訊大多會被排除
 function ransacLines(edges, gray, w, h) {
@@ -386,6 +416,10 @@ function shortlist(sampler, quads, w, h) {
     };
     take([...rated].sort((a, b) => b.rough - a.rough), 6);
     take([...rated].sort((a, b) => b.area - a.area), 6);
+    // 格紋桌巾的格線又多又明顯，會把真正的紙邊擠掉；這時另外保留幾個明暗一致的
+    if (picked.some(quad => quadConsistency(sampler, quad) < 0.5)) {
+        take(rated.filter(c => quadConsistency(sampler, c.quad) > 0.8).sort((a, b) => b.rough - a.rough), 6);
+    }
     return picked;
 }
 
@@ -401,15 +435,87 @@ function evaluate(sampler, candidate, method, range, w, h) {
     const support = quadSupport(sampler, quad, 40, MIN_STEP);
     if (support.min < 0.6) return null;
     const score = (support.min + support.mean) / 2 * (0.6 + 0.4 * shape) * framingScore(quad, w, h);
-    return { quad, method, score };
+    return { quad, method, score, consistency: quadConsistency(sampler, quad) };
+}
+
+// ---------- 有一兩邊沒拍到的文件 ----------
+
+// 把照片外緣當作沒拍到的那一側（最多相鄰或相對的兩側），和其他直線組成四邊形。
+// 相鄰的紙邊要一路延伸到照片外緣才算：文件完整時，紙邊到角落就結束了
+function findCutOffDocuments(sampler, lines, range, w, h) {
+    const frames = frameLines(w, h);
+    const groups = [[], []];
+    lines.forEach(line => groups[Math.abs(line.dx) > Math.abs(line.dy) ? 0 : 1].push(line));
+    const pairs = [0, 1].map((g) => {
+        const all = [...groups[g].slice(0, MAX_LINES_PER_GROUP), ...frames.slice(g * 2, g * 2 + 2)];
+        return all.flatMap((a, i) => all.slice(i + 1).map(b => [a, b]));
+    });
+
+    const evaluateCutOff = ([a, b], [c, d]) => {
+        const frameCount = [a, b, c, d].filter(line => line.isFrame).length;
+        if (frameCount < 1 || frameCount > 2) return null;
+        let sides = [a, c, b, d]; // 依序相鄰
+        const cornersOf = list => list.map((line, i) => intersect(line, list[(i + 1) % 4])); // 第 i 個角在邊 i 和 i + 1 之間
+        let corners = cornersOf(sides);
+        if (corners.some(p => !p) || !shapeScore(orderClockwise(corners), w, h)) return null;
+        // 先用少量取樣排除大部分的組合
+        const supportOf = (samples, from, to) => sides.map((line, i) => (line.isFrame ? 1
+            : sideSupport(sampler, corners[(i + 3) % 4], corners[i], samples, MIN_STEP, from, to)));
+        if (Math.min(...supportOf(14)) < 0.6) return null;
+
+        for (const reach of [range, 3]) {
+            sides = sides.map((line, i) => (line.isFrame ? line : refineSide(sampler, corners[(i + 3) % 4], corners[i], reach)));
+            corners = cornersOf(sides);
+            if (corners.some(p => !p)) return null;
+        }
+        const quad = orderClockwise(corners);
+        const shape = shapeScore(quad, w, h);
+        if (!shape) return null;
+        const support = supportOf(40);
+        if (Math.min(...support) < 0.75) return null;
+        // 靠近照片外緣的那一段也要看得到紙邊，而且和整條邊是同一側比較亮
+        const reaches = sides.every((line, i) => {
+            if (line.isFrame) return true;
+            const from = corners[(i + 3) % 4], to = corners[i];
+            const direction = sideDirection(sampler, from, to);
+            const reachesAt = (start, end) => sideSupport(sampler, from, to, 12, MIN_STEP, start, end) >= 0.75
+                && sideDirection(sampler, from, to, start, end) * Math.sign(direction) >= 0.7;
+            return Math.abs(direction) >= 0.7
+                && (!sides[(i + 3) % 4].isFrame || reachesAt(0.01, 0.12))
+                && (!sides[(i + 1) % 4].isFrame || reachesAt(0.88, 0.99));
+        });
+        if (!reaches) return null;
+        // 另外的邊也貼著照片外緣：是照片本身的邊框
+        if (sides.some((line, i) => !line.isFrame && hugsFrame(corners[(i + 3) % 4], corners[i], w, h))) return null;
+        const real = support.filter((_, i) => !sides[i].isFrame);
+        const mean = real.reduce((sum, value) => sum + value, 0) / real.length;
+        const score = (Math.min(...real) + mean) / 2 * (0.6 + 0.4 * shape) * sizeScore(quad, w, h); // 沒拍完整的本來就不會在正中央
+        const edges = sides.map((line, i) => ({ from: corners[(i + 3) % 4], to: corners[i], isFrame: !!line.isFrame }));
+        return { quad, method: 'cut-off', score, edges, consistency: 1 };
+    };
+    return pairs[0].flatMap(pairA => pairs[1].map(pairB => evaluateCutOff(pairA, pairB))).filter(Boolean);
+}
+
+// 已經找到的框，是不是沒拍完整的文件裡面的一部分：至少兩條真正的紙邊相同
+function sharesEdges(cutOff, quad, tolerance) {
+    const isOnSide = ({ from, to }) => quad.some((p, i) => {
+        const q = quad[(i + 1) % 4];
+        const len = Math.hypot(to.x - from.x, to.y - from.y) || 1;
+        const distance = pt => Math.abs((to.x - from.x) * (pt.y - from.y) - (to.y - from.y) * (pt.x - from.x)) / len;
+        return distance(p) < tolerance && distance(q) < tolerance;
+    });
+    return cutOff.edges.filter(edge => !edge.isFrame && isOnSide(edge)).length >= 2;
 }
 
 // 取最可信的，再往外找包住它、而且可信度差不多的（紙邊在表格、文字區塊之外）
 function pickOutermost(results, tolerance) {
     results.sort((a, b) => b.score - a.score);
-    let best = results[0];
-    const minScore = best.score * 0.8;
-    for (const r of results) {
+    const minScore = results[0].score * 0.8;
+    // 有明確的紙邊時，不考慮格紋桌巾的格線
+    const hasClearEdges = results.some(r => r.score >= minScore && r.consistency > 0.8);
+    const list = hasClearEdges ? results.filter(r => r.consistency >= 0.5) : results;
+    let best = list[0];
+    for (const r of list) {
         if (r.score >= minScore && encloses(r.quad, best.quad, tolerance)) best = r;
     }
     return best;
@@ -472,9 +578,16 @@ export async function detectDocument(cv, image, { targetHeight, methods, pause =
                 if (!await pause()) return null;
             }
             if (results.length) best = pickOutermost(results, range);
-            if (best && best.score >= CONFIDENT_SCORE) break;
+            if (best && best.score >= CONFIDENT_SCORE && best.consistency >= 0.5) break;
         }
-        if (!best || best.score < MIN_SCORE) return null;
+        if (best && best.score < MIN_SCORE) best = null;
+
+        // 有一兩邊沒拍到：沒有完整的框，或找到的框只是其中一部分時採用
+        const lines = mergeSegments(layers.slice(0, 2).flatMap(({ edges }) => houghSegments(cv, edges, w, h)), w, h);
+        const cutOff = findCutOffDocuments(sampler, lines, range, w, h).filter(r => r.score >= MIN_SCORE
+            && (best ? encloses(r.quad, best.quad, range, 1.01) && sharesEdges(r, best.quad, range) : polygonArea(r.quad) >= w * h * 0.1));
+        if (cutOff.length) best = pickOutermost(cutOff, range);
+        if (!best) return null;
         return {
             quad: orderClockwise(best.quad).map(p => ({
                 x: Math.max(0, Math.min(image.width, p.x * ratio)),

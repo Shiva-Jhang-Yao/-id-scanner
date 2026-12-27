@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { detectAspectRatio, estimateAspectRatio } from '../../js/aspect-ratio.js';
+import { detectAspectRatio, estimateAspectRatio, getCutOffSides } from '../../js/aspect-ratio.js';
 
 const WIDTH = 2250, HEIGHT = 3000;
 const FOCAL = Math.hypot(WIDTH, HEIGHT) * 0.6; // 與程式假設的手機主鏡頭相同
@@ -41,4 +41,15 @@ test('比例：不像任何標準尺寸時依邊框', () => {
 test('比例：角點重疊時不會算出奇怪的數字', () => {
     const point = { x: 100, y: 100 };
     assert.equal(detectAspectRatio([point, point, point, point], WIDTH, HEIGHT).ratio, 0);
+});
+
+test('比例：貼著照片外緣的邊視為沒拍完整，不套用標準尺寸', () => {
+    const rect = (left, top, right, bottom) => [[left, top], [right, top], [right, bottom], [left, bottom]].map(([x, y]) => ({ x, y }));
+    const sides = points => getCutOffSides(points, WIDTH, HEIGHT);
+    assert.deepEqual(sides(rect(300, 300, 1500, 1997)), []);
+    assert.deepEqual(sides(rect(0, 300, 1200, 1997)), ['左邊']);
+    assert.deepEqual(sides(rect(1050, 1303, WIDTH, HEIGHT)), ['右邊', '下面']);
+    assert.deepEqual(sides([{ x: 0, y: 900 }, { x: 900, y: 100 }, { x: 1800, y: 1000 }, { x: 900, y: 1900 }]), []); // 只有一個角碰到
+    assert.equal(detectAspectRatio(rect(300, 300, 1500, 1997), WIDTH, HEIGHT).label, 'A4');
+    assert.equal(detectAspectRatio(rect(0, 300, 1200, 1997), WIDTH, HEIGHT).label, '依邊框');
 });

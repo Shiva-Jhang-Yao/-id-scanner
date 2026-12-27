@@ -531,11 +531,13 @@ body.editor-active .snap-toast { bottom: 134px; }
     color: var(--text-muted);
 }
 .editor-warning {
+    min-height: 44px;
     max-height: 48px;
     margin: 0;
     padding: 4px 10px;
     display: -webkit-box;
     -webkit-box-orient: vertical;
+    -webkit-box-pack: center;
     -webkit-line-clamp: 2;
     overflow: hidden;
     background: #fff8e1;
