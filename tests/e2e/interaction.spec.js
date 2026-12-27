@@ -35,7 +35,7 @@ test('存檔後告訴使用者存好了，接著主要按鈕變成下一張', as
     await expect(page.locator('#saveBtn')).toHaveClass(/button-primary/);
     await page.fill('#resultFileName', '身分證');
     await download(page, () => page.click('#saveBtn'));
-    await expect(toast(page)).toHaveText(`✓ 已儲存「身分證_${DATE}.jpg」`);
+    await expect(toast(page)).toHaveText(`已儲存「身分證_${DATE}.jpg」`);
     await expect(page.locator('#btnNextScan')).toHaveClass(/button-primary/);
     await expect(page.locator('#saveBtn')).not.toHaveClass(/button-primary/);
 
@@ -49,7 +49,7 @@ test('存檔後告訴使用者存好了，接著主要按鈕變成下一張', as
     await addPage(page);
     await page.click('#pdfBadgeToggle');
     await download(page, () => page.click('#btnPreviewExportPdf'));
-    await expect(toast(page)).toHaveText(`✓ 已儲存「身分證_${DATE}.pdf」`);
+    await expect(toast(page)).toHaveText(`已儲存「身分證_${DATE}.pdf」`);
     // 沒有被多頁預覽蓋住
     expect(await toast(page).evaluate((el) => {
         const { left, top, width, height } = el.getBoundingClientRect();
@@ -61,7 +61,7 @@ test('存檔後告訴使用者存好了，接著主要按鈕變成下一張', as
 test('多頁連續拍：加入後直接打開相機，不拍了就顯示多頁預覽', async ({ page }) => {
     const { dialogs, errors } = watchPage(page);
     await openApp(page);
-    await shoot(page, () => page.click('.btn-primary-cam'), 'PAGE 1');
+    await shoot(page, () => page.click('#btnCamera'), 'PAGE 1');
     await toExport(page);
     await expect(page.locator('#addToPdfBtn')).toHaveText('加入多頁，接著拍');
     await shoot(page, () => page.click('#addToPdfBtn'), 'PAGE 2');
@@ -75,7 +75,7 @@ test('多頁連續拍：加入後直接打開相機，不拍了就顯示多頁�
 
     // 自己按拍攝又取消，不要跳出預覽
     await page.click('#btnClosePreview');
-    await Promise.all([page.waitForEvent('filechooser'), page.click('.btn-primary-cam')]);
+    await Promise.all([page.waitForEvent('filechooser'), page.click('#btnCamera')]);
     await cancelCamera();
     await expect(page.locator('#pdfPreviewModal')).toBeHidden();
 
@@ -194,7 +194,7 @@ for (const [width, height] of [[320, 568], [412, 760], [740, 340]]) {
         watchPage(page);
         await page.setViewportSize({ width, height });
         await openApp(page);
-        await shoot(page, () => page.click('.btn-primary-cam'), 'PAGE 1');
+        await shoot(page, () => page.click('#btnCamera'), 'PAGE 1');
         await toExport(page);
         expect(await findLayoutProblems(page)).toEqual([]);
         await shoot(page, () => page.click('#addToPdfBtn'), 'PAGE 2');

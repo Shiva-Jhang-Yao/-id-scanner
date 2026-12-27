@@ -46,7 +46,7 @@ export function createCardMode({ pickPhoto, onView, onStart, onExit, onChange })
     const getCurrentSide = () => replacing ?? sides.indexOf(null);
 
     function getHint() {
-        if (exported) return '✅ 已經匯出。換下一張證件請按「再掃一組」。';
+        if (exported) return '已經匯出。換下一張證件請按「再掃一組」。';
         if (!sides[0]) return '第 1 步：把證件的正面朝上，放在平整、顏色不同的桌面上。';
         if (sides[1]) return '兩面會排在同一張 A4：上正面、下反面。列印時選「實際大小」就是影本。';
         return frontOnly ? '正面會以實際大小放在 A4 上。' : '第 2 步：正面好了，把證件翻面，接著掃反面。';
@@ -70,12 +70,12 @@ export function createCardMode({ pickPhoto, onView, onStart, onExit, onChange })
         });
         const notCards = SIDE_NAMES.filter((_, i) => sides[i] && !isCardShaped(sides[i]));
         const warning = byId('cardModeWarning');
-        warning.textContent = notCards.length ? `⚠️ ${notCards.join('和')}不像證件或名片的比例，會縮小到卡片大小。抓錯的話，點圖片重新調整。` : '';
+        warning.textContent = notCards.length ? `${notCards.join('和')}不像證件或名片的比例，會縮小到卡片大小。抓錯的話，點圖片重新調整。` : '';
         warning.style.display = notCards.length ? 'block' : 'none';
         byId('cardCapture').classList.toggle('is-hidden', ready);
         byId('cardExport').classList.toggle('is-hidden', !ready);
         byId('cardCameraLabel').textContent = `拍攝${nextName}`;
-        byId('cardGalleryBtn').textContent = sides[0] ? `🖼️ 從相簿選${nextName}` : '🖼️ 從相簿選（可一次選兩張）';
+        byId('cardGalleryBtn').textContent = sides[0] ? `從相簿選${nextName}` : '從相簿選（可一次選兩張）';
         byId('cardFrontOnlyBtn').classList.toggle('is-hidden', !sides[0]);
         byId('cardSwapBtn').classList.toggle('is-hidden', !sides[1]);
     }

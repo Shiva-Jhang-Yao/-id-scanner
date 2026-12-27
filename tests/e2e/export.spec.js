@@ -61,7 +61,7 @@ test('多頁與證件拼版：頁數正確', async ({ page }) => {
     await page.click('#pdfBadgeToggle');
     await page.click('#btnPreviewCardSheet');
     await answerDialog(page, '共 3 頁，最後一張 A4 會只有一面', '取消');
-    await expect(page.locator('#btnPreviewCardSheet')).toHaveText('🪪 證件拼版 A4');
+    await expect(page.locator('#btnPreviewCardSheet')).toHaveText('證件拼版 A4');
     await page.click('#btnPreviewCardSheet');
     expect(await countPages(await download(page, () => answerDialog(page, '共 3 頁', '繼續拼版')))).toBe(2);
     expect(dialogs).toEqual([]);
@@ -144,7 +144,7 @@ test('檔案大小：匯出畫面直接看到壓縮後的結果，JPG、PDF、�
     await toExport(page);
     const meta = page.locator('#exportMeta');
     const size = async name => (await stat(await (await download(page, name)).path())).size;
-    await expect(meta).toContainText('像素 ·');
+    await expect(meta).toContainText(/[KM]B.*像素/);
     const jpg = { high: await size(() => saveAs(page, 'jpg')) };
     await page.click('#exportCard [data-quality="small"]');
     await expect(meta).toContainText('1754 像素');
