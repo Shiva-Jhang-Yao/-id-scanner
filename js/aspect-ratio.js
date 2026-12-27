@@ -35,11 +35,23 @@ export function estimateAspectRatio(points, imageWidth, imageHeight) {
     return Number.isFinite(ratio) ? ratio : null;
 }
 
+// 裁切框有哪幾邊貼著照片外緣，也就是文件可能沒拍到的那一側
+export function getCutOffSides(points, imageWidth, imageHeight) {
+    const margin = Math.max(imageWidth, imageHeight) * 0.004;
+    const isOn = test => points.some((p, i) => test(p) && test(points[(i + 1) % points.length]));
+    return [
+        ['上面', p => p.y <= margin], ['右邊', p => p.x >= imageWidth - margin],
+        ['下面', p => p.y >= imageHeight - margin], ['左邊', p => p.x <= margin]
+    ].filter(([, test]) => isOn(test)).map(([name]) => name);
+}
+
 // 接近 A4、證件或名片就用標準比例，都不像則照推算出的比例。
 // ratio 為 0 代表無法判斷，等同「自由比例」
 export function detectAspectRatio(points, imageWidth, imageHeight) {
     const ratio = estimateAspectRatio(points, imageWidth, imageHeight);
     if (!ratio) return { label: '', ratio: 0 };
+    // 沒拍完整的文件，看到的部分不是標準尺寸，硬套會變形
+    if (getCutOffSides(points, imageWidth, imageHeight).length) return { label: '依邊框', ratio };
     const preset = PRESETS.find(p => ratio >= p.min && ratio < p.max);
     return preset || { label: '依邊框', ratio };
 }

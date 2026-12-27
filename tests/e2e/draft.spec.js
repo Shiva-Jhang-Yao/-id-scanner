@@ -129,3 +129,35 @@ test('暫存：瀏覽器不允許儲存時，掃描和匯出照常運作', async
     await download(page, () => page.click('#btnPreviewExportPdf'));
     expect(errors).toEqual([]);
 });
+
+test('暫存：手機空間不足時提醒先匯出，連續失敗只提醒一次', async ({ page }) => {
+    const { errors } = watchPage(page);
+    await page.addInitScript(() => {
+        const put = IDBObjectStore.prototype.put;
+        IDBObjectStore.prototype.put = function (...args) {
+            if (window.isFull) throw new DOMException('full', 'QuotaExceededError');
+            return put.apply(this, args);
+        };
+        window.isFull = true;
+    });
+    await openApp(page);
+    await scan(page);
+    await addPage(page);
+    await answerDialog(page, '手機空間不足，掃好的沒辦法暫存。請先匯出', '知道了');
+    await scan(page, { ...CARD, text: 'PAGE 2' });
+    await page.click('#quickAddBtn');
+    await expect(page.locator('#pdfPageCount')).toHaveText('2');
+    await page.waitForTimeout(300);
+    await expect(page.locator('#choiceDialog')).toBeHidden();
+
+    // 有空間之後恢復暫存，再失敗時會再提醒
+    await page.evaluate(() => { window.isFull = false; });
+    await scan(page, { ...CARD, text: 'PAGE 3' });
+    await page.click('#quickAddBtn');
+    await expectDraft(page, { entries: 4, pages: 3 });
+    await page.evaluate(() => { window.isFull = true; });
+    await scan(page, { ...CARD, text: 'PAGE 4' });
+    await page.click('#quickAddBtn');
+    await answerDialog(page, '手機空間不足', '知道了');
+    expect(errors).toEqual([]);
+});
