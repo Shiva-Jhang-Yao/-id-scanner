@@ -187,29 +187,6 @@ export function showUpdateToast(applyUpdate, getUnsavedWork) {
     toast.classList.remove('is-hidden');
 }
 
-// 載入 OpenCV.js 並等 WASM 初始化完成。
-// 網路慢只會觸發 onSlow 提示、不會放棄；只有 script 真的載入失敗才算 onError。
-export function loadOpenCv(src, { onReady, onError, onSlow, slowMs = 30000 } = {}) {
-    const slowTimer = setTimeout(() => onSlow?.(), slowMs);
-    const ready = () => {
-        clearTimeout(slowTimer);
-        onReady?.();
-    };
-
-    const script = document.createElement('script');
-    script.async = true;
-    script.src = src;
-    script.onload = () => {
-        if (window.cv?.Mat) ready();
-        else window.cv.onRuntimeInitialized = ready;
-    };
-    script.onerror = () => {
-        clearTimeout(slowTimer);
-        onError?.(new Error(`載入失敗：${src}`));
-    };
-    document.head.appendChild(script);
-}
-
 // 讓圖片像按鈕一樣可以點，也可以用鍵盤操作
 export function makeImageButton(image, onClick) {
     image.tabIndex = 0;

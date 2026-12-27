@@ -2,7 +2,6 @@
 import { runAfterConfirm, showNotice } from './ui.js';
 import { createEmptyMarkup, drawWatermark, fillBoxes, hasMarkup, renderMarkup } from './markup.js';
 import { loadImageFromDataUrl } from './pdf-export.js';
-import { findTextRegions } from './text-finder.js';
 
 const STAGE_MARGIN = 30;   // 影像四周留白，貼邊的區塊才拉得到控制點
 const HANDLE_OFFSET = 13;  // 控制點放在區塊外側，手指才不會擋住內容
@@ -18,7 +17,7 @@ const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 // onApply({ markup, blob })：blob 為 null 代表沒有任何加註，應還原成原本的結果
 // onToggle()：開啟或關閉時呼叫
 // 多頁文件一次加浮水印時，用 openForPages() 打開：只有浮水印，套用時交給呼叫端處理每一頁
-export function createMarkupEditor({ onApply, onToggle }) {
+export function createMarkupEditor({ engine, onApply, onToggle }) {
     const byId = id => document.getElementById(id);
     const panel = byId('markupPanel');
     const stage = byId('markupStage');
@@ -191,13 +190,14 @@ export function createMarkupEditor({ onApply, onToggle }) {
     function findText() {
         const current = session;
         delete stage.dataset.textRegions;
-        setTimeout(() => {
+        setTimeout(async () => {
             if (session !== current) return;
             try {
-                current.textRegions = findTextRegions(window.cv, current.image);
+                current.textRegions = await engine.findText(current.image);
             } catch (err) {
                 console.warn('找不到文字位置', err);
             }
+            if (session !== current) return;
             stage.dataset.textRegions = current.textRegions.length;
             requestDraw();
         }, 50);

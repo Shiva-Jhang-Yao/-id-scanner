@@ -5,6 +5,8 @@
 //   watermark: { text, date, size, opacity }    // text 為空字串 = 不加浮水印
 // }
 
+import { encodeGrayPng } from './engine/image-filters.js';
+
 const WATERMARK_FONT = '"PingFang TC", "Noto Sans TC", "Noto Sans CJK TC", "Microsoft JhengHei", sans-serif';
 const WATERMARK_ANGLE = -Math.PI / 7;
 
@@ -73,7 +75,7 @@ export function fillBoxes(ctx, boxes) {
 async function canvasToImage(canvas, source) {
     if (source.src.startsWith('data:image/png')) {
         const { data } = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
-        const png = await globalThis.imageFilters.encodeGrayPng(data, canvas.width, canvas.height, isBlackWhite(data) ? 1 : 4);
+        const png = await encodeGrayPng(data, canvas.width, canvas.height, isBlackWhite(data) ? 1 : 4);
         if (png) return png;
     }
     return canvasToJpeg(canvas);

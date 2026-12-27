@@ -1,15 +1,21 @@
 import { test, expect } from '@playwright/test';
-import { crop, createPhoto, findLayoutProblems, loadPhoto, openApp, readRegion, resultSrc, watchPage } from './helpers.js';
+import { crop, createPhoto, findLayoutProblems, loadCv, loadPhoto, openApp, readRegion, resultSrc, watchPage } from './helpers.js';
 import { getCutOffSides } from '../../js/aspect-ratio.js';
 import { SCENES, drawScene } from './scenes.js';
 
 // 四個角都要在照片對角線的 1% 以內（1500 × 2000 的照片約 25 像素）
 const MAX_ERROR = 0.01;
 
-test.beforeEach(({ page }) => openApp(page));
+
+// 直接測試偵測函式，不需要打開 App
+async function openDetector(page) {
+    await page.goto('/js/state.js');
+    await loadCv(page);
+}
 
 for (const scene of SCENES) {
     test(`自動抓邊：${scene.name}`, async ({ page }) => {
+        await openDetector(page);
         const { error, found, quad, width, height } = await page.evaluate(async ({ scene, source }) => {
             const { canvas, quad } = new Function(`return ${source}`)()(scene);
             const { detectDocument } = await import('/js/detection/document-detector.js');
@@ -32,6 +38,7 @@ for (const scene of SCENES) {
 }
 
 test('自動抓邊：只有桌面時不會亂框', async ({ page }) => {
+    await openDetector(page);
     const result = await page.evaluate(async () => {
         const canvas = Object.assign(document.createElement('canvas'), { width: 1500, height: 2000 });
         const ctx = canvas.getContext('2d');
@@ -46,6 +53,7 @@ test('自動抓邊：只有桌面時不會亂框', async ({ page }) => {
 for (const [width, height] of [[320, 568], [390, 664], [740, 340]]) {
     test(`沒拍完整：提醒重拍，內容不會被切掉（${width}×${height}）`, async ({ page }) => {
         const { errors } = watchPage(page);
+        await openApp(page);
         await page.setViewportSize({ width, height });
         // 上面和左邊都超出照片，文字很靠近照片外緣
         const photo = { width: 1500, height: 2000, quad: [[-60, -100], [1150, -100], [1150, 1500], [-60, 1500]] };

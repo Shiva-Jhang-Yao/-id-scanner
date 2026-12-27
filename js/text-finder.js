@@ -7,6 +7,8 @@
 // 4. 挑出像文字的行：筆畫夠密、排得夠滿、高度整齊、深淺和其他文字差不多。
 // 橫書、直書（或轉了 90 度的證件）都適用。
 
+import { readMat } from './engine/pixels.js';
+
 const MAX_SIDE = 1400;         // 分析用的解析度；再大只會變慢
 const MIN_CONTRAST = 24;       // 筆畫和周圍至少要有的明暗差，濾掉紙張紋理與防偽底紋
 const MAX_STROKE = 0.026;      // 筆畫最粗佔短邊的比例
@@ -70,17 +72,13 @@ function findLetters(cv, image, scale) {
     const newMat = () => keep(new cv.Mat());
     const newKernel = (w, h) => keep(cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(w, h)));
     try {
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
-        canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
-        const ctx = canvas.getContext('2d', { willReadFrequently: true });
-        ctx.imageSmoothingQuality = 'high';
-        ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+        const width = Math.max(1, Math.round(image.width * scale));
+        const height = Math.max(1, Math.round(image.height * scale));
         const gray = newMat();
-        cv.cvtColor(keep(cv.imread(canvas)), gray, cv.COLOR_RGBA2GRAY);
+        cv.cvtColor(keep(readMat(cv, image, width, height, { quality: 'high' })), gray, cv.COLOR_RGBA2GRAY);
         cv.GaussianBlur(gray, gray, new cv.Size(3, 3), 0);
 
-        const shortSide = Math.min(canvas.width, canvas.height);
+        const shortSide = Math.min(width, height);
         const strokeSize = Math.max(9, Math.round(shortSide * MAX_STROKE)) | 1;
         const reach = Math.max(15, Math.round(shortSide * 0.03)) | 1;
         const maxSize = Math.round(shortSide * MAX_LETTER_SIZE);
@@ -286,8 +284,8 @@ function findQrCodes(letters, gray) {
 
 // 回傳 [{ x, y, w, h }]，單位是原圖像素，已經往外留一點邊
 export function findTextRegions(cv, image) {
-    const { naturalWidth, naturalHeight } = image;
-    const scale = Math.min(1, MAX_SIDE / Math.max(naturalWidth, naturalHeight));
+    const { width, height } = image;
+    const scale = Math.min(1, MAX_SIDE / Math.max(width, height));
     const { groups, gray } = findLetters(cv, image, scale);
     const horizontal = groups.map(groupIntoLines);
     const vertical = groups.map(letters => groupIntoLines(letters.map(swapAxes)));
@@ -310,8 +308,8 @@ export function findTextRegions(cv, image) {
         const x = Math.max(0, (box.x - padding) / scale), y = Math.max(0, (box.y - padding) / scale);
         return {
             x, y,
-            w: Math.min(naturalWidth, (right(box) + padding) / scale) - x,
-            h: Math.min(naturalHeight, (bottom(box) + padding) / scale) - y
+            w: Math.min(width, (right(box) + padding) / scale) - x,
+            h: Math.min(height, (bottom(box) + padding) / scale) - y
         };
     });
 }

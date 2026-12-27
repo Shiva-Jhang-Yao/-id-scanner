@@ -67,8 +67,6 @@ test('換照片：調整過角點時先確認', async ({ page }) => {
     await page.click('#btnRetake');
     await answerDialog(page, '放棄這張照片', '繼續調整');
     await expect(page.locator('#editorCard')).toBeVisible();
-    await page.click('#btnRotate');
-    await answerDialog(page, '重新抓邊', '保留我的調整');
     await page.click('#btnRetake');
     await answerDialog(page, '放棄這張照片', '放棄這張');
     await expect(page.locator('#uploadCard')).toBeVisible();

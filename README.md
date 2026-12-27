@@ -40,7 +40,7 @@
 
 - **前端**：純 HTML / CSS / Vanilla JS (ES modules)
 - **影像處理**：OpenCV.js 4.8.0 (WASM)，與 jsPDF 一起放在 `vendor/`，執行時不連任何第三方網站
-- **效能**：Web Worker + 內建 Mat pool（`(rows, cols, type)` 快取、cap 8），主緒不被影像運算卡死
+- **效能**：抓邊、吸附、裁切、找文字都在 Web Worker 執行，主畫面不會卡住；同時只有一份引擎，省下約 128 MB 記憶體
 - **PWA**：Service Worker 預快取所有資源、離線可用
 - **開發**：Python 3 內建 HTTPS 伺服器（`serve.py`）方便手機透過同 Wi-Fi 熱點測試
 
@@ -118,7 +118,6 @@ Service Worker 有版本號機制，你更新程式碼時只要改 `sw.js` 裡�
    ├─ card-mode.js             # 證件正反面模式：引導掃描兩面
    ├─ navigation.js            # 手機返回鍵：退回上一個畫面
    ├─ shortcuts.js             # 長按 App 圖示的捷徑
-   ├─ image-filters.js         # 白平衡 / 去除陰影 / 邊角修飾（worker、主緒共用）
    ├─ image-loader.js          # 圖片載入 + EXIF 方向處理
    ├─ aspect-ratio.js          # 自動比例：還原透視後判斷證件 / 名片 / A4
    ├─ file-name.js             # 檔名：名稱 + 日期，過濾不能用的字元
@@ -134,8 +133,13 @@ Service Worker 有版本號機制，你更新程式碼時只要改 `sw.js` 裡�
    ├─ detection/
    │  ├─ document-detector.js  # 文件邊界偵測：找候選框、精修四邊、挑出紙邊
    │  └─ opencv.js             # OpenCV 相關 helper
-   └─ workers/
-      └─ opencv-worker.js      # Web Worker：warp + enhance pipeline
+   └─ engine/                   # 影像引擎：平常在背景執行，不支援時才在主緒執行，兩者用同一份程式
+      ├─ index.js              # 入口：啟動、交付照片、失敗時重新啟動
+      ├─ worker.js             # 背景執行緒
+      ├─ tasks.js              # 引擎會做的事：抓邊、吸附、裁切、找文字
+      ├─ cropper.js            # 裁切與濾鏡的流程
+      ├─ image-filters.js      # 白平衡 / 去除陰影 / 黑白文件 / 邊角修飾
+      └─ pixels.js             # 讀取與輸出像素
 ```
 
 ---

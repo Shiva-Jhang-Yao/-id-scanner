@@ -12,7 +12,7 @@ const setAutoSnap = (page, on) => page.evaluate((checked) => { document.getEleme
 
 // 選取的控制點是黃色的，從畫面上找出它的位置（照片像素）
 const selectedHandle = page => page.evaluate(() => {
-    const canvas = document.getElementById('canvas');
+    const photo = document.getElementById('canvas'), canvas = document.getElementById('cropOverlay');
     const { data, width } = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
     let count = 0, sumX = 0, sumY = 0;
     for (let i = 0; i < data.length; i += 4) {
@@ -21,7 +21,12 @@ const selectedHandle = page => page.evaluate(() => {
         sumX += i / 4 % width;
         sumY += Math.floor(i / 4 / width);
     }
-    return count ? [sumX / count, sumY / count] : null;
+    if (!count) return null;
+    const area = canvas.getBoundingClientRect(), box = photo.getBoundingClientRect();
+    return [
+        (area.left + (sumX / count + 0.5) / width * area.width - box.left) / box.width * photo.width,
+        (area.top + (sumY / count + 0.5) / canvas.height * area.height - box.top) / box.height * photo.height
+    ];
 });
 
 async function drag(page, [x, y], [dx, dy]) {
