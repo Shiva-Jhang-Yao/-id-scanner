@@ -11,6 +11,7 @@ const MAX_AREA_RATIO = 0.98;
 const MIN_STEP = 5;            // 紙邊內外至少要差幾階 (0~255)
 const MAX_LINES_PER_GROUP = 10;
 const CONFIDENT_SCORE = 0.85;  // 到這個分數就不再試其他演算法
+const GRID_CHANGES = 6;        // 一條線的兩側都至少變色這麼多次，就是格紋桌巾的格線
 const MIN_SCORE = 0.72;        // 低於這個分數多半是文字區塊湊出來的，寧可讓使用者手動調整
 
 const polygonArea = quad => Math.abs(quad.reduce((sum, p, i) => {
@@ -115,13 +116,11 @@ function createSampler({ data, w, h }) {
         }
         return best;
     };
-    // 直線哪一側比較亮：1、-1，落差不明顯時是 0
-    const sign = (x, y, nx, ny) => {
-        const a = offset(x + nx * 4, y + ny * 4), b = offset(x - nx * 4, y - ny * 4);
-        const d = data[a] + data[a + 1] + data[a + 2] - data[b] - data[b + 1] - data[b + 2];
-        return Math.abs(d) < MIN_STEP * 3 ? 0 : Math.sign(d);
+    const brightness = (x, y) => {
+        const o = offset(x, y);
+        return (data[o] + data[o + 1] + data[o + 2]) / 3;
     };
-    return { diff, step, sign };
+    return { diff, step, brightness };
 }
 
 function sideSupport(sampler, p, q, samples, minStep, from = 0.1, to = 0.9) { // 預設避開圓角
@@ -140,22 +139,28 @@ function quadSupport(sampler, quad, samples, minStep) {
     return { min: Math.min(...sides), mean: (sides[0] + sides[1] + sides[2] + sides[3]) / 4 };
 }
 
-// 一條邊的明暗方向 -1~1。紙邊通常整條都是同一側比較亮，接近 1 或 -1；
-// 格紋桌巾的格線兩側顏色一直交替，接近 0
-function sideDirection(sampler, p, q, from = 0.1, to = 0.9) {
+// 沿著一條邊看兩側的亮度。direction：-1~1，整條都是同一側比較亮時接近 1 或 -1；
+// isGridLine：兩側都一直變色，是格紋桌巾的格線。紙邊的內側是紙，不會一直變色
+function describeSide(sampler, p, q, from = 0.1, to = 0.9) {
     const samples = 40;
     const len = Math.hypot(q.x - p.x, q.y - p.y) || 1;
     const nx = -(q.y - p.y) / len, ny = (q.x - p.x) / len;
     let sum = 0;
+    const last = [null, null], changes = [0, 0];
     for (let k = 0; k < samples; k++) {
         const t = from + (to - from) * k / (samples - 1);
-        sum += sampler.sign(p.x + (q.x - p.x) * t, p.y + (q.y - p.y) * t, nx, ny);
+        const x = p.x + (q.x - p.x) * t, y = p.y + (q.y - p.y) * t;
+        const sides = [sampler.brightness(x + nx * 4, y + ny * 4), sampler.brightness(x - nx * 4, y - ny * 4)];
+        if (Math.abs(sides[0] - sides[1]) >= MIN_STEP) sum += Math.sign(sides[0] - sides[1]);
+        sides.forEach((value, i) => {
+            if (last[i] === null) last[i] = value;
+            else if (Math.abs(value - last[i]) >= MIN_STEP * 2) { changes[i]++; last[i] = value; }
+        });
     }
-    return sum / samples;
+    return { direction: sum / samples, isGridLine: Math.min(...changes) >= GRID_CHANGES };
 }
 
-const quadConsistency = (sampler, quad) => quad
-    .reduce((sum, p, i) => sum + Math.abs(sideDirection(sampler, p, quad[(i + 1) % 4])), 0) / 4;
+const hasGridLine = (sampler, quad) => quad.some((p, i) => describeSide(sampler, p, quad[(i + 1) % 4]).isGridLine);
 
 // 在邊的附近重新找最貼合的直線。每個取樣點的強度有上限，
 // 淡淡的紙邊才不會輸給旁邊深色的印刷圖案
@@ -405,7 +410,7 @@ function shortlist(sampler, quads, w, h) {
     const rated = quads.map(quad => {
         const s = quadSupport(sampler, quad, 14, MIN_STEP);
         return { quad, rough: (s.min + s.mean) * shapeScore(quad, w, h), min: s.min, area: polygonArea(quad) };
-    }).filter(c => c.min >= 0.4);
+    }).filter(c => c.min >= 0.4 && !hasGridLine(sampler, c.quad)); // 格紋桌巾的格線又多又明顯，會把真正的紙邊擠掉
     const picked = [];
     const take = (list, count) => {
         for (const c of list) {
@@ -416,10 +421,6 @@ function shortlist(sampler, quads, w, h) {
     };
     take([...rated].sort((a, b) => b.rough - a.rough), 6);
     take([...rated].sort((a, b) => b.area - a.area), 6);
-    // 格紋桌巾的格線又多又明顯，會把真正的紙邊擠掉；這時另外保留幾個明暗一致的
-    if (picked.some(quad => quadConsistency(sampler, quad) < 0.5)) {
-        take(rated.filter(c => quadConsistency(sampler, c.quad) > 0.8).sort((a, b) => b.rough - a.rough), 6);
-    }
     return picked;
 }
 
@@ -433,9 +434,9 @@ function evaluate(sampler, candidate, method, range, w, h) {
     const shape = shapeScore(quad, w, h);
     if (!shape || touchesFrame(quad, w, h)) return null;
     const support = quadSupport(sampler, quad, 40, MIN_STEP);
-    if (support.min < 0.6) return null;
+    if (support.min < 0.6 || hasGridLine(sampler, quad)) return null;
     const score = (support.min + support.mean) / 2 * (0.6 + 0.4 * shape) * framingScore(quad, w, h);
-    return { quad, method, score, consistency: quadConsistency(sampler, quad) };
+    return { quad, method, score };
 }
 
 // ---------- 有一兩邊沒拍到的文件 ----------
@@ -468,18 +469,33 @@ function findCutOffDocuments(sampler, lines, range, w, h) {
             corners = cornersOf(sides);
             if (corners.some(p => !p)) return null;
         }
+        // 線停在紙邊的影子中間時，兩側一樣深，看不出落差；前後移幾個像素找最清楚的位置
+        let support = supportOf(40);
+        if (Math.min(...support) < 0.9) {
+            sides = sides.map((line, i) => {
+                if (line.isFrame || support[i] >= 0.9) return line;
+                const from = corners[(i + 3) % 4], to = corners[i];
+                const supportAt = (d) => {
+                    const move = p => ({ x: p.x - line.dy * d, y: p.y + line.dx * d });
+                    return sideSupport(sampler, move(from), move(to), 40, MIN_STEP);
+                };
+                const d = [0, -1, 1, -2, 2, -3, 3, -4, 4].reduce((best, value) => (supportAt(value) > supportAt(best) ? value : best));
+                return { ...line, x: line.x - line.dy * d, y: line.y + line.dx * d };
+            });
+            corners = cornersOf(sides);
+            support = supportOf(40);
+        }
+        if (Math.min(...support) < 0.75) return null;
         const quad = orderClockwise(corners);
         const shape = shapeScore(quad, w, h);
         if (!shape) return null;
-        const support = supportOf(40);
-        if (Math.min(...support) < 0.75) return null;
         // 靠近照片外緣的那一段也要看得到紙邊，而且和整條邊是同一側比較亮
         const reaches = sides.every((line, i) => {
             if (line.isFrame) return true;
             const from = corners[(i + 3) % 4], to = corners[i];
-            const direction = sideDirection(sampler, from, to);
+            const { direction } = describeSide(sampler, from, to);
             const reachesAt = (start, end) => sideSupport(sampler, from, to, 12, MIN_STEP, start, end) >= 0.75
-                && sideDirection(sampler, from, to, start, end) * Math.sign(direction) >= 0.7;
+                && describeSide(sampler, from, to, start, end).direction * Math.sign(direction) >= 0.7;
             return Math.abs(direction) >= 0.7
                 && (!sides[(i + 3) % 4].isFrame || reachesAt(0.01, 0.12))
                 && (!sides[(i + 1) % 4].isFrame || reachesAt(0.88, 0.99));
@@ -491,7 +507,7 @@ function findCutOffDocuments(sampler, lines, range, w, h) {
         const mean = real.reduce((sum, value) => sum + value, 0) / real.length;
         const score = (Math.min(...real) + mean) / 2 * (0.6 + 0.4 * shape) * sizeScore(quad, w, h); // 沒拍完整的本來就不會在正中央
         const edges = sides.map((line, i) => ({ from: corners[(i + 3) % 4], to: corners[i], isFrame: !!line.isFrame }));
-        return { quad, method: 'cut-off', score, edges, consistency: 1 };
+        return { quad, method: 'cut-off', score, edges };
     };
     return pairs[0].flatMap(pairA => pairs[1].map(pairB => evaluateCutOff(pairA, pairB))).filter(Boolean);
 }
@@ -510,12 +526,9 @@ function sharesEdges(cutOff, quad, tolerance) {
 // 取最可信的，再往外找包住它、而且可信度差不多的（紙邊在表格、文字區塊之外）
 function pickOutermost(results, tolerance) {
     results.sort((a, b) => b.score - a.score);
-    const minScore = results[0].score * 0.8;
-    // 有明確的紙邊時，不考慮格紋桌巾的格線
-    const hasClearEdges = results.some(r => r.score >= minScore && r.consistency > 0.8);
-    const list = hasClearEdges ? results.filter(r => r.consistency >= 0.5) : results;
-    let best = list[0];
-    for (const r of list) {
+    let best = results[0];
+    const minScore = best.score * 0.8;
+    for (const r of results) {
         if (r.score >= minScore && encloses(r.quad, best.quad, tolerance)) best = r;
     }
     return best;
@@ -578,7 +591,7 @@ export async function detectDocument(cv, image, { targetHeight, methods, pause =
                 if (!await pause()) return null;
             }
             if (results.length) best = pickOutermost(results, range);
-            if (best && best.score >= CONFIDENT_SCORE && best.consistency >= 0.5) break;
+            if (best && best.score >= CONFIDENT_SCORE) break;
         }
         if (best && best.score < MIN_SCORE) best = null;
 

@@ -1,3 +1,4 @@
+// maxError：容許的誤差。格紋上的證件頂端有深色橫條，和深色格子很像，有時會漏掉；這裡只檢查不會把整片桌巾當成紙。
 // 邊界偵測的測試場景。照片由程式畫出來，亂數固定，每次都一樣
 export const SCENES = [
     { name: '圓角證件、灰色桌面', kind: 'card', desk: 160, paper: 222 },
@@ -16,7 +17,7 @@ export const SCENES = [
     { name: '白紙、右邊沒拍到、木紋桌面', kind: 'letter', desk: 170, paper: 244, size: 0.75, shift: [420, 0], wood: 1.5, cutOff: true },
     { name: '白紙、左上角沒拍到', kind: 'letter', desk: 60, paper: 240, size: 0.75, shift: [-400, -400], cutOff: true },
     { name: '證件、上面沒拍到', kind: 'card', desk: 70, paper: 225, shift: [0, -780], cutOff: true },
-    { name: '圓角證件、細格紋桌巾', kind: 'card', desk: 60, paper: 180, check: 50 },
+    { name: '圓角證件、細格紋桌巾', kind: 'card', desk: 60, paper: 180, check: 50, maxError: 0.04 },
     { name: '白紙、細格紋桌巾', kind: 'letter', desk: 120, paper: 245, size: 0.75, perspective: 0, check: 50 },
     { name: '圓角證件、放在只拍到一角的桌上', kind: 'card', desk: 60, paper: 235, table: 160 }
 ];

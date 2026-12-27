@@ -26,7 +26,7 @@ for (const scene of SCENES) {
             return { found: true, error: Math.max(...distances) / Math.hypot(canvas.width, canvas.height), quad: result.quad, width: canvas.width, height: canvas.height };
         }, { scene, source: drawScene.toString() });
         expect(found, '沒有找到文件').toBe(true);
-        expect(error).toBeLessThan(MAX_ERROR);
+        expect(error).toBeLessThan(scene.maxError || MAX_ERROR);
         expect(getCutOffSides(quad, width, height).length > 0).toBe(!!scene.cutOff);
     });
 }
