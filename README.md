@@ -118,7 +118,7 @@ Service Worker 有版本號機制，你更新程式碼時只要改 `sw.js` 裡�
    ├─ card-mode.js             # 證件正反面模式：引導掃描兩面
    ├─ navigation.js            # 手機返回鍵：退回上一個畫面
    ├─ shortcuts.js             # 長按 App 圖示的捷徑
-   ├─ image-loader.js          # 圖片載入 + EXIF 方向處理
+   ├─ image-loader.js          # 讀取照片、依 EXIF 轉正
    ├─ aspect-ratio.js          # 自動比例：還原透視後判斷證件 / 名片 / A4
    ├─ file-name.js             # 檔名：名稱 + 日期，過濾不能用的字元
    ├─ markup.js                # 遮蓋個資與浮水印：繪製與輸出
